@@ -151,7 +151,7 @@ body.narrow .wrap{max-width:480px}
     <label class="btn">Pilih dari galeri<input id="galIn" type="file" accept="image/*" multiple hidden></label>
   </div>
   <label class="chk"><input type="checkbox" id="autoSave" checked> Simpan otomatis jika harga di foto sama dengan harga sistem</label>
-  <p class="note">Foto dibaca otomatis (OCR Google Drive): item dikenali dari item code/barcode di label, lalu harganya dicocokkan dengan harga sistem. Yang tidak yakin masuk antrean "Perlu dicek".</p>
+  <p class="note">Foto dibaca otomatis (OCR Google Drive): item dikenali dari item code/barcode di label, lalu harganya dicocokkan dengan harga sistem. Foto yang hasilnya belum pasti masuk antrean "Perlu dicek".</p>
   <div class="queue" id="queue"></div>
   <div class="filters">
     <input type="search" id="q" placeholder="Cari item code / nama barang / brand">
@@ -222,7 +222,7 @@ const call=(fn,...a)=>new Promise((res,rej)=>{let done=false;const ctl=window.Ab
   }});
 const SLOW_MSG=VIA_FETCH?'Server tidak merespons. Periksa koneksi internet, lalu ketuk Coba lagi.':'Server tidak merespons. Jika browser ini login ke lebih dari satu akun Google, buka link di Tab Samaran (Incognito) atau browser yang tidak login Google, lalu coba lagi.';
 const TRANSIENT=/network|timed? ?out|timeout|unavailable|lock|try again|coba lagi|too many|invoked too many|internal|failed to fetch|server error|error 5\d\d|NetworkError/i;
-async function api(fn,...a){for(let k=0;;k++){try{return await call(fn,...a)}catch(e){if(e==='SERVER_DIAM'){if(k<1&&fn!=='readTag'){continue}throw SLOW_MSG}if(k<2&&TRANSIENT.test(String(e))){await new Promise(r=>setTimeout(r,1500*(k+1)));continue}if(/permission|izin|403|authoriz/i.test(String(e)))throw String(e)+' — '+SLOW_MSG;throw e}}}
+async function api(fn,...a){for(let k=0;;k++){try{return await call(fn,...a)}catch(e){if(e==='SERVER_DIAM'){if(k<1&&fn!=='readTag'){continue}throw SLOW_MSG}if(k<2&&TRANSIENT.test(String(e))){await new Promise(r=>setTimeout(r,1500*(k+1)));continue}if(/permission|izin|403|authoriz/i.test(String(e)))throw String(e)+'. '+SLOW_MSG;throw e}}}
 let auth=null;try{auth=JSON.parse(ls.get('phj-auth')||'null')}catch{}
 const S={role:auth?.role||'TL',date:null,dates:[],items:{},checks:{TL:{},MOD:{},SM:{}},samples:{},set:{jam:'08:00',mod:10,sm:50},
   view:'foto',shown:60,jobs:[],running:0,week:null,loading:false};
@@ -521,7 +521,7 @@ $('pdfBtn').onclick=async()=>{
     const bin=atob(r.b64);const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
     const url=URL.createObjectURL(new Blob([u],{type:'application/pdf'}));
     const a=document.createElement('a');a.href=url;a.download=r.name;document.body.appendChild(a);a.click();a.remove();
-    $('pdfNote').innerHTML=`PDF siap. Jika tidak terunduh otomatis, <a href="${url}" download="${esc(r.name)}" target="_blank">ketuk di sini</a>. Salinan juga tersimpan di Google Drive toko.`;
+    $('pdfNote').innerHTML=`PDF siap. Jika tidak terunduh otomatis, <a href="${url}" download="${esc(r.name)}" target="_blank">buka PDF-nya</a>. Salinan juga tersimpan di Google Drive toko.`;
   }catch(e){toast('Gagal membuat PDF: '+e)}
   finally{btn.disabled=false;btn.textContent='Cetak laporan PDF'}
 };
