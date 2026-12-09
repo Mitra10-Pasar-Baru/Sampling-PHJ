@@ -1,0 +1,537 @@
+/**
+ * SAMPLING PRICE TAG PHJ - Mitra10 Pasar Baru
+ * Google Apps Script web app: bisa dibuka siapa saja lewat link, tanpa akun.
+ * Semua data (Google Sheet) dan foto tersimpan di Google Drive pemilik script.
+ *
+ * Langkah pasang singkat: jalankan fungsi setup() sekali, lalu Deploy > Web app
+ * (Execute as: Me, Who has access: Anyone). Lihat PANDUAN_PASANG untuk detail.
+ */
+
+// ====== KONFIGURASI ======
+const CFG = {
+  FOLDER_ID: '1StoXsZcPsBIZpgydu_7JcUyPji-BEB_o', // folder "Arsip Price Tag PHJ - Mitra10 Pasar Baru"
+  STORE: 'Mitra10 Pasar Baru - TGR',
+  TZ: 'Asia/Jakarta',
+  KEEP_DAYS: 60 // data di sheet lebih tua dari ini dipindah keluar (arsip PDF/CSV tetap di Drive)
+};
+const HEAD = {
+  Tarikan: ['date', 'count', 'cats', 'site', 'by', 'at', 'archived', 'archiveUrl'],
+  Items: ['date', 'code', 'barcode', 'cat', 'desc', 'uom', 'old', 'new', 'end', 'mb'],
+  Checks: ['key', 'date', 'week', 'role', 'code', 'r', 'prices', 'photoId', 'by', 't', 'note', 'lama'],
+  Samples: ['id', 'keys', 'dates', 'pct', 'by', 'at'],
+  Settings: ['key', 'value', 'keterangan']
+};
+const ROLES = { TL: 'TL Commercial', MOD: 'MOD', SM: 'Store Manager' };
+
+// ====== SETUP (jalankan sekali dari editor) ======
+function setup() {
+  const props = PropertiesService.getScriptProperties();
+  let ss;
+  const id = props.getProperty('DB_ID');
+  if (id) ss = SpreadsheetApp.openById(id);
+  else {
+    ss = SpreadsheetApp.create('Database Sampling Price Tag PHJ');
+    DriveApp.getFileById(ss.getId()).moveTo(rootFolder_());
+    props.setProperty('DB_ID', ss.getId());
+  }
+  ss.setSpreadsheetTimeZone(CFG.TZ);
+  Object.keys(HEAD).forEach(function (name) {
+    let sh = ss.getSheetByName(name);
+    if (!sh) sh = ss.insertSheet(name);
+    sh.getRange(1, 1, sh.getMaxRows(), name === 'Items' ? 9 : HEAD[name].length).setNumberFormat('@');
+    sh.getRange(1, 1, 1, HEAD[name].length).setValues([HEAD[name]]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  });
+  const def = ss.getSheetByName('Sheet1') || ss.getSheetByName('Sheet 1');
+  if (def && ss.getSheets().length > 1) ss.deleteSheet(def);
+
+  const cur = settings_();
+  const pin = function () { return String(Math.floor(1000 + Math.random() * 9000)); };
+  const defaults = [
+    ['jam', '08:00', 'Jam buka toko = batas waktu pasang price tag'],
+    ['mod', '10', 'Persen sampel MOD per kategori per hari'],
+    ['sm', '50', 'Target persen sampel SM per minggu'],
+    ['PIN_TL', pin(), 'PIN untuk TL Commercial (boleh diganti)'],
+    ['PIN_MOD', pin(), 'PIN untuk MOD (boleh diganti)'],
+    ['PIN_SM', pin(), 'PIN untuk Store Manager / admin (boleh diganti)']
+  ];
+  const sh = ss.getSheetByName('Settings');
+  defaults.forEach(function (d) { if (!(d[0] in cur)) sh.appendRow(d); });
+
+  folder_(rootFolder_(), '_masuk');
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'dailyArchive') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('dailyArchive').timeBased().everyDays(1).atHour(6).inTimezone(CFG.TZ).create();
+
+  const s = settings_();
+  Logger.log('SETUP SELESAI. Database: ' + ss.getUrl());
+  Logger.log('PIN TL=' + s.PIN_TL + '  PIN MOD=' + s.PIN_MOD + '  PIN SM=' + s.PIN_SM + ' (lihat/ubah di sheet Settings)');
+}
+
+// ====== WEB APP ======
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle('Sampling Price Tag PHJ')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .addMetaTag('mobile-web-app-capable', 'yes')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+// ====== API untuk tampilan di luar script.google.com (mis. GitHub Pages) ======
+// Halaman luar mengirim POST {fn, args} ke link /exec; jawabannya JSON {result} atau {error}.
+// Tidak bergantung pada akun Google yang login di browser, jadi bebas masalah login ganda.
+const API = { boot: boot, login: login, getDay: getDay, uploadTarikan: uploadTarikan, readTag: readTag,
+  discardPhoto: discardPhoto, getPhoto: getPhoto, saveCheck: saveCheck, makeSample: makeSample,
+  saveSettings: saveSettings, getReport: getReport, archiveNow: archiveNow };
+function doPost(e) {
+  let out;
+  try {
+    const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (!Object.prototype.hasOwnProperty.call(API, req.fn)) throw new Error('Fungsi tidak dikenal: ' + req.fn);
+    out = { result: API[req.fn].apply(null, req.args || []) };
+  } catch (err) {
+    out = { error: String((err && err.message) || err) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// ====== HELPERS ======
+function ss_() {
+  const id = PropertiesService.getScriptProperties().getProperty('DB_ID');
+  if (!id) throw new Error('Program belum di-setup. Pemilik perlu menjalankan setup() sekali.');
+  return SpreadsheetApp.openById(id);
+}
+function sheet_(name) { return ss_().getSheetByName(name); }
+function cell_(v, k) {
+  if (v === null || v === undefined) return '';
+  if (v instanceof Date) return Utilities.formatDate(v, CFG.TZ, (k === 'date' || k === 'end') ? 'yyyy-MM-dd' : k === 'value' ? 'HH:mm' : "yyyy-MM-dd'T'HH:mm:ssXXX");
+  let x = String(v);
+  if (x.charAt(0) === "'") x = x.slice(1);
+  if ((k === 'code') && /^\d{1,9}$/.test(x)) x = ('0000000000' + x).slice(-10);
+  return x;
+}
+/** Tulis data tanpa setNumberFormat (ditolak pada kolom bertipe/tabel). Sel yang belum berformat teks dan berisi
+ *  nilai yang bisa diubah otomatis oleh Sheets (angka, tanggal, kode berawalan 0) diberi tanda ' supaya tetap teks. */
+function put_(rg, rows) {
+  let f = null;
+  try { f = rg.getNumberFormats(); } catch (e) {}
+  return rg.setValues(rows.map(function (r, i) {
+    return r.map(function (v, j) {
+      const isText = f && f[i] && f[i][j] === '@';
+      return (!isText && typeof v === 'string' && v !== '' && /^(\s*[=+\-@]|[\d\s.,\/:%+\-]+$|true$|false$)/i.test(v)) ? "'" + v : v;
+    });
+  }));
+}
+function rows_(name) {
+  const sh = sheet_(name);
+  const n = sh.getLastRow();
+  if (n < 2) return [];
+  const h = HEAD[name];
+  return sh.getRange(2, 1, n - 1, h.length).getValues().map(function (r, i) {
+    const o = { _row: i + 2 };
+    h.forEach(function (k, j) { o[k] = cell_(r[j], k); });
+    return o;
+  });
+}
+function settings_() {
+  const o = {};
+  try { rows_('Settings').forEach(function (r) { if (r.key) o[r.key] = r.value; }); } catch (e) {}
+  return o;
+}
+function rootFolder_() { return DriveApp.getFolderById(CFG.FOLDER_ID); }
+function folder_(parent, name) {
+  const it = parent.getFoldersByName(name);
+  return it.hasNext() ? it.next() : parent.createFolder(name);
+}
+function dateFolder_(date) { return folder_(rootFolder_(), date + ' - Tarikan PHJ'); }
+function today_() { return Utilities.formatDate(new Date(), CFG.TZ, 'yyyy-MM-dd'); }
+function nowIso_() { return Utilities.formatDate(new Date(), CFG.TZ, "yyyy-MM-dd'T'HH:mm:ssXXX"); }
+function weekStart_(d) {
+  const p = d.split('-').map(Number);
+  const x = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+  const w = (x.getUTCDay() + 6) % 7;
+  x.setUTCDate(x.getUTCDate() - w);
+  return x.toISOString().slice(0, 10);
+}
+function checkAuth_(auth, roles) {
+  if (!auth || !auth.role || !auth.pin) throw new Error('Silakan masuk dulu (nama, peran, PIN).');
+  const s = settings_();
+  if (String(s['PIN_' + auth.role] || '') !== String(auth.pin)) throw new Error('PIN salah untuk peran ' + (ROLES[auth.role] || auth.role) + '.');
+  if (roles && roles.indexOf(auth.role) < 0) throw new Error('Peran ' + ROLES[auth.role] + ' tidak boleh melakukan ini.');
+  if (!String(auth.name || '').trim()) throw new Error('Isi nama Anda.');
+  return String(auth.name).trim().slice(0, 40);
+}
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+// ====== API (dipanggil dari halaman) ======
+function boot() {
+  const s = settings_();
+  return {
+    store: CFG.STORE,
+    set: { jam: s.jam || '08:00', mod: Number(s.mod || 10), sm: Number(s.sm || 50) },
+    dates: rows_('Tarikan').map(function (r) {
+      return { date: r.date, count: Number(r.count), cats: JSON.parse(r.cats || '[]'), by: r.by, at: r.at, archived: r.archived, archiveUrl: r.archiveUrl };
+    }).sort(function (a, b) { return a.date < b.date ? 1 : -1; }),
+    today: today_()
+  };
+}
+
+function login(auth) { checkAuth_(auth); return { ok: true }; }
+
+function getDay(date) {
+  const w = weekStart_(date);
+  const dates = {};
+  rows_('Tarikan').forEach(function (r) { if (weekStart_(r.date) === w) dates[r.date] = 1; });
+  const items = rows_('Items').filter(function (r) { return dates[r.date]; }).map(function (r) {
+    return [r.date, r.code, r.barcode, r.cat, r.desc, r.uom, Number(r.old), Number(r.new), r.end, r.mb || ''];
+  });
+  const checks = rows_('Checks').filter(function (r) { return r.week === w && r.r !== 'X'; }).map(function (r) {
+    return { date: r.date, role: r.role, code: r.code, r: r.r, p: r.prices ? r.prices.split('/').map(Number) : [], ph: r.photoId, by: r.by, t: r.t, n: r.note, lama: r.lama === '1' };
+  });
+  const smp = {};
+  rows_('Samples').forEach(function (r) {
+    if (r.id === 'MOD_' + date || r.id === 'SM_' + w) smp[r.id] = { keys: JSON.parse(r.keys || '[]'), dates: JSON.parse(r.dates || '[]'), pct: Number(r.pct), by: r.by, at: r.at };
+  });
+  return { items: items, checks: checks, samples: smp, week: w, dates: Object.keys(dates) };
+}
+
+function uploadTarikan(auth, data) {
+  const name = checkAuth_(auth, ['TL', 'SM']);
+  if (!data || !/^\d{4}-\d{2}-\d{2}$/.test(data.period) || !data.rows || !data.rows.length) throw new Error('Data tarikan tidak valid.');
+  return withLock_(function () {
+    const date = data.period;
+    // hapus item lama tanggal ini
+    const sh = sheet_('Items');
+    sh.getRange(1, 1, 1, HEAD.Items.length).setValues([HEAD.Items]).setFontWeight('bold');
+    const keep = rows_('Items').filter(function (r) { return r.date !== date; });
+    const tar = sheet_('Tarikan');
+    const old = rows_('Tarikan').filter(function (r) { return r.date === date; })[0];
+    const cats = old ? JSON.parse(old.cats || '[]') : [];
+    const rows = data.rows.map(function (r) {
+      if (cats.indexOf(r[2]) < 0) cats.push(r[2]);
+      return [date, String(r[0]), String(r[1]), String(r[2]), String(r[3]), String(r[4]), String(r[5]), String(r[6]), String(r[7] || ''), String(r[8] || '')];
+    });
+    if (keep.length !== rows_('Items').length) {
+      const all = keep.map(function (r) { return HEAD.Items.map(function (k) { return r[k]; }); }).concat(rows);
+      sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), HEAD.Items.length).clearContent();
+      if (all.length) put_(sh.getRange(2, 1, all.length, HEAD.Items.length), all);
+    } else if (rows.length) {
+      const r0 = sh.getLastRow() + 1; put_(sh.getRange(r0, 1, rows.length, HEAD.Items.length), rows);
+    }
+    const rec = [date, String(rows.length), JSON.stringify(cats), String(data.site || ''), name, nowIso_(), old ? old.archived : '', old ? old.archiveUrl : ''];
+    if (old) put_(tar.getRange(old._row, 1, 1, rec.length), [rec]);
+    else put_(tar.getRange(tar.getLastRow() + 1, 1, 1, rec.length), [rec]);
+    return { ok: true, date: date, count: rows.length };
+  });
+}
+
+/** Simpan foto ke Drive (folder _masuk) lalu baca teksnya dengan OCR Google Drive. */
+function readTag(auth, dataUrl) {
+  const name = checkAuth_(auth);
+  const m = String(dataUrl || '').match(/^data:(image\/[a-z]+);base64,(.+)$/);
+  if (!m) throw new Error('Foto tidak valid.');
+  const blob = Utilities.newBlob(Utilities.base64Decode(m[2]), m[1], 'foto_' + Date.now() + '.jpg');
+  const inbox = folder_(rootFolder_(), '_masuk');
+  const file = inbox.createFile(blob);
+  let text = '', ocrError = '';
+  try {
+    const doc = Drive.Files.create({ name: 'ocr_tmp_' + file.getId(), mimeType: 'application/vnd.google-apps.document', parents: [inbox.getId()] }, blob, { ocrLanguage: 'id' });
+    text = DocumentApp.openById(doc.id).getBody().getText();
+    try { Drive.Files.remove(doc.id); } catch (x) { DriveApp.getFileById(doc.id).setTrashed(true); }
+  } catch (e) { ocrError = String(e.message || e); }
+  return { photoId: file.getId(), text: text, ocrError: ocrError };
+}
+
+function discardPhoto(auth, id) {
+  checkAuth_(auth);
+  try {
+    const f = DriveApp.getFileById(id);
+    const p = f.getParents();
+    if (p.hasNext() && p.next().getName() === '_masuk') f.setTrashed(true);
+  } catch (e) {}
+  return { ok: true };
+}
+
+function getPhoto(auth, id) {
+  checkAuth_(auth);
+  const f = DriveApp.getFileById(id);
+  let b = null;
+  try { b = f.getThumbnail(); } catch (e) {}
+  if (!b || b.getBytes().length < 2000) b = f.getBlob();
+  return 'data:' + (b.getContentType() || 'image/jpeg') + ';base64,' + Utilities.base64Encode(b.getBytes());
+}
+
+function saveCheck(auth, o) {
+  const name = checkAuth_(auth);
+  const role = auth.role;
+  if (!o || !/^\d{4}-\d{2}-\d{2}$/.test(o.date) || !o.code || ['S', 'T', 'N', 'X'].indexOf(o.r) < 0) throw new Error('Data hasil tidak valid.');
+  let photoId = '';
+  if (o.photoId) {
+    try {
+      const f = DriveApp.getFileById(o.photoId);
+      const fo = folder_(dateFolder_(o.date), 'Foto');
+      f.moveTo(fo);
+      f.setName(role + '_' + o.code + '_' + (o.r === 'S' ? 'sesuai' : 'tidak-sesuai') + '_' + Utilities.formatDate(new Date(), CFG.TZ, 'HHmmss') + '.jpg');
+      photoId = f.getId();
+    } catch (e) { photoId = ''; }
+  }
+  const t = nowIso_();
+  const rec = [o.date + '|' + role + '|' + o.code, o.date, weekStart_(o.date), role, String(o.code), o.r,
+    (o.prices || []).slice(0, 6).join('/'), photoId, name, t, String(o.note || '').slice(0, 200), o.lama ? '1' : ''];
+  withLock_(function () {
+    const sh = sheet_('Checks');
+    const n = sh.getLastRow();
+    let row = 0;
+    if (n > 1) {
+      const hit = sh.getRange(2, 1, n - 1, 1).createTextFinder(rec[0]).matchEntireCell(true).findNext();
+      if (hit) row = hit.getRow();
+    }
+    if (row) put_(sh.getRange(row, 1, 1, rec.length), [rec]);
+    else put_(sh.getRange(n + 1, 1, 1, rec.length), [rec]);
+  });
+  return { date: o.date, role: role, code: String(o.code), r: o.r, p: o.prices || [], ph: photoId, by: name, t: t, n: rec[10], lama: !!o.lama };
+}
+
+function makeSample(auth, role, date) {
+  const name = checkAuth_(auth, role === 'MOD' ? ['MOD', 'SM'] : ['SM']);
+  return withLock_(function () {
+    const s = settings_();
+    const w = weekStart_(date);
+    const id = role === 'MOD' ? 'MOD_' + date : 'SM_' + w;
+    const pct = Number(role === 'MOD' ? (s.mod || 10) : (s.sm || 50));
+    const day = getDay(date);
+    const ns = {};
+    day.checks.forEach(function (c) { if (c.r === 'N') ns[c.date + '|' + c.code] = 1; });
+    const sh = sheet_('Samples');
+    const ex = rows_('Samples').filter(function (r) { return r.id === id; })[0];
+    const prevKeys = ex ? JSON.parse(ex.keys || '[]') : [];
+    const prevDates = ex ? JSON.parse(ex.dates || '[]') : [];
+    if (ex && role === 'MOD') return { id: id, keys: prevKeys };
+    const poolDates = role === 'MOD' ? [date] : day.dates.filter(function (d) { return prevDates.indexOf(d) < 0; });
+    const pool = day.items.filter(function (r) { return poolDates.indexOf(r[0]) >= 0 && !ns[r[0] + '|' + r[1]]; });
+    const by = {};
+    pool.forEach(function (r) { (by[r[3]] = by[r[3]] || []).push(r[0] + '|' + r[1]); });
+    const picked = [];
+    Object.keys(by).forEach(function (c) {
+      const a = by[c];
+      for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; }
+      Array.prototype.push.apply(picked, a.slice(0, Math.max(1, Math.ceil(a.length * pct / 100))));
+    });
+    const keys = prevKeys.concat(picked);
+    const dates = prevDates.concat(poolDates.filter(function (d) { return prevDates.indexOf(d) < 0; }));
+    const rec = [id, JSON.stringify(keys), JSON.stringify(dates), String(pct), name, nowIso_()];
+    if (ex) put_(sh.getRange(ex._row, 1, 1, rec.length), [rec]);
+    else put_(sh.getRange(sh.getLastRow() + 1, 1, 1, rec.length), [rec]);
+    return { id: id, keys: keys, added: picked.length };
+  });
+}
+
+function saveSettings(auth, o) {
+  checkAuth_(auth, ['SM']);
+  const sh = sheet_('Settings');
+  const map = { jam: /^\d{2}:\d{2}$/.test(o.jam) ? o.jam : '08:00', mod: String(Math.min(100, Math.max(1, Number(o.mod) || 10))), sm: String(Math.min(100, Math.max(1, Number(o.sm) || 50))) };
+  rows_('Settings').forEach(function (r) { if (r.key in map) sh.getRange(r._row, 2).setValue(map[r.key]); });
+  return boot().set;
+}
+
+/** Laporan PDF untuk diunduh (dan disimpan ke folder tanggal di Drive). */
+function getReport(auth, date) {
+  checkAuth_(auth);
+  const r = makeReport_(date);
+  return { name: r.pdf.getName(), b64: Utilities.base64Encode(r.pdf.getBlob().getBytes()), folderUrl: r.folder.getUrl() };
+}
+
+function archiveNow(auth) {
+  checkAuth_(auth, ['SM']);
+  return dailyArchive();
+}
+
+// ====== ARSIP H+1 (trigger harian jam 06:00) ======
+function dailyArchive() {
+  const today = today_();
+  const tar = sheet_('Tarikan');
+  let n = 0;
+  rows_('Tarikan').forEach(function (r) {
+    if (r.date < today && !r.archived) {
+      const res = makeReport_(r.date);
+      tar.getRange(r._row, 7, 1, 2).setValues([[nowIso_(), res.folder.getUrl()]]);
+      n++;
+    }
+  });
+  prune_();
+  try {
+    const inbox = folder_(rootFolder_(), '_masuk');
+    const old = new Date(Date.now() - 2 * 86400000);
+    const it = inbox.getFiles();
+    while (it.hasNext()) { const f = it.next(); if (f.getDateCreated() < old) f.setTrashed(true); }
+  } catch (e) {}
+  return { archived: n };
+}
+
+// ====== RESET MINGGUAN (setiap Senin 06:00 WIB) ======
+/** Jalankan SEKALI dari editor untuk memasang jadwal reset mingguan. */
+function pasangJadwalReset() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'weeklyReset') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('weeklyReset').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(6).inTimezone(CFG.TZ).create();
+  Logger.log('Jadwal reset mingguan terpasang: setiap Senin pukul 06:00-07:00 WIB.');
+}
+
+/**
+ * Memindahkan data minggu-minggu sebelumnya (Tarikan, Items, Checks, Samples) dari database utama
+ * ke spreadsheet "Arsip Database Sampling Price Tag PHJ" di folder arsip. Tidak ada data yang dihapus permanen.
+ * Hanya tarikan yang laporan PDF/CSV-nya sudah dibuat yang dipindahkan.
+ */
+function weeklyReset() {
+  dailyArchive(); // pastikan laporan semua tarikan sebelum hari ini sudah tersimpan di Drive
+  const thisWeek = weekStart_(today_());
+  return withLock_(function () {
+    const tarikan = rows_('Tarikan');
+    const move = {};
+    tarikan.forEach(function (r) { if (r.date && weekStart_(r.date) < thisWeek && r.archived) move[r.date] = 1; });
+    const dates = Object.keys(move);
+    const res = { minggu: thisWeek, tarikan: dates.length, items: 0, checks: 0, samples: 0 };
+    if (!dates.length) { Logger.log('Reset mingguan: tidak ada data minggu lalu untuk dipindahkan.'); return res; }
+    const arsip = arsipSS_();
+    const pick = {
+      Tarikan: function (r) { return move[r.date]; },
+      Items: function (r) { return move[r.date]; },
+      Checks: function (r) { return move[r.date]; },
+      Samples: function (r) {
+        const m = String(r.id).match(/^(MOD|SM)_(\d{4}-\d{2}-\d{2})$/);
+        if (!m) return false;
+        return m[1] === 'MOD' ? !!move[m[2]] : m[2] < thisWeek;
+      }
+    };
+    ['Items', 'Checks', 'Samples', 'Tarikan'].forEach(function (name) {
+      const all = rows_(name);
+      const out = all.filter(pick[name]);
+      if (!out.length) return;
+      const keep = all.filter(function (r) { return !pick[name](r); });
+      const vals = function (list) { return list.map(function (r) { return HEAD[name].map(function (k) { return r[k]; }); }); };
+      const dst = arsip.getSheetByName(name);
+      const r0 = dst.getLastRow() + 1;
+      const rg = dst.getRange(r0, 1, out.length, HEAD[name].length);
+      put_(rg, vals(out));
+      const sh = sheet_(name);
+      sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), HEAD[name].length).clearContent();
+      if (keep.length) put_(sh.getRange(2, 1, keep.length, HEAD[name].length), vals(keep));
+      res[name === 'Tarikan' ? 'tarikan' : name.toLowerCase()] = out.length;
+    });
+    Logger.log('Reset mingguan selesai: ' + JSON.stringify(res) + ' -> ' + arsip.getUrl());
+    return res;
+  });
+}
+
+/** Spreadsheet arsip (dibuat otomatis saat pertama kali reset). */
+function arsipSS_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('ARSIP_ID');
+  if (id) { try { return SpreadsheetApp.openById(id); } catch (e) {} }
+  const ss = SpreadsheetApp.create('Arsip Database Sampling Price Tag PHJ');
+  DriveApp.getFileById(ss.getId()).moveTo(rootFolder_());
+  ss.setSpreadsheetTimeZone(CFG.TZ);
+  Object.keys(HEAD).filter(function (n) { return n !== 'Settings'; }).forEach(function (name) {
+    const sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, HEAD[name].length).setValues([HEAD[name]]).setFontWeight('bold');
+  });
+  const def = ss.getSheetByName('Sheet1') || ss.getSheetByName('Sheet 1');
+  if (def && ss.getSheets().length > 1) ss.deleteSheet(def);
+  props.setProperty('ARSIP_ID', ss.getId());
+  return ss;
+}
+
+/** Pindahkan data lama keluar dari sheet utama supaya program tetap cepat. */
+function prune_() {
+  const cut = new Date(Date.now() - CFG.KEEP_DAYS * 86400000).toISOString().slice(0, 10);
+  const archivedDates = {};
+  rows_('Tarikan').forEach(function (r) { if (r.archived && r.date < cut) archivedDates[r.date] = 1; });
+  if (!Object.keys(archivedDates).length) return;
+  withLock_(function () {
+    ['Items', 'Checks'].forEach(function (name) {
+      const sh = sheet_(name);
+      const all = rows_(name);
+      const keep = all.filter(function (r) { return !archivedDates[r.date]; });
+      if (keep.length === all.length) return;
+      sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), HEAD[name].length).clearContent();
+      if (keep.length) put_(sh.getRange(2, 1, keep.length, HEAD[name].length), keep.map(function (r) { return HEAD[name].map(function (k) { return r[k]; }); }));
+    });
+  });
+}
+
+function makeReport_(date) {
+  const s = settings_();
+  const day = getDay(date);
+  const items = day.items.map(function (r) { return { date: r[0], code: r[1], bc: r[2], cat: r[3], desc: r[4], uom: r[5], old: r[6], nw: r[7], key: r[0] + '|' + r[1] }; });
+  const all = items.filter(function (i) { return i.date === date; });
+  const C = { TL: {}, MOD: {}, SM: {} };
+  day.checks.forEach(function (c) { C[c.role][c.date + '|' + c.code] = c; });
+  const noStock = function (i) { for (const r of ['TL', 'MOD', 'SM']) { const c = C[r][i.key]; if (c && c.r === 'N') return r; } return null; };
+  const st = function (i, role) { const c = C[role][i.key]; if (c) return c.r === 'S' ? 's' : c.r === 'N' ? 'n' : 't'; return noStock(i) ? 'n' : 'todo'; };
+  const cnt = function (list, role) { const o = { s: 0, t: 0, n: 0, todo: 0 }; list.forEach(function (i) { o[st(i, role)]++; }); o.sel = list.length - o.todo; return o; };
+  const jam = s.jam || '08:00';
+  const late = function (c) { return c && c.r !== 'N' && c.t > date + 'T' + jam + ':59'; };
+  const rp = function (n) { return 'Rp' + Number(n || 0).toLocaleString('id-ID'); };
+  const e = function (x) { return String(x == null ? '' : x).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  const fmtT = function (t) { return t ? t.slice(8, 10) + '/' + t.slice(5, 7) + ' ' + t.slice(11, 16) : ''; };
+  const fd = function (d) { return d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4); };
+  const hs = function (c) { return !c ? '-' : c.r === 'S' ? 'Sesuai' : c.r === 'N' ? 'Tidak ada stok' : 'Tidak sesuai'; };
+  const pc = function (a, b) { return b ? Math.round(a / b * 100) + '%' : '-'; };
+  const byKey = {}; items.forEach(function (i) { byKey[i.key] = i; });
+  const sm = day.samples['SM_' + day.week], md = day.samples['MOD_' + date];
+  const mi = (md ? md.keys : []).map(function (k) { return byKey[k]; }).filter(Boolean);
+  const si = (sm ? sm.keys : []).map(function (k) { return byKey[k]; }).filter(Boolean);
+  const tl = cnt(all, 'TL'), mc = cnt(mi, 'MOD'), sc = cnt(si, 'SM');
+  const target = Math.ceil(items.length * Number(s.sm || 50) / 100);
+  const nLate = all.filter(function (i) { return late(C.TL[i.key]); }).length;
+  const cats = all.map(function (i) { return i.cat; }).filter(function (c, k, a) { return a.indexOf(c) === k; }).sort();
+  const finds = [];
+  ['TL', 'MOD', 'SM'].forEach(function (role) { (role === 'SM' ? items : all).forEach(function (i) { const c = C[role][i.key]; if (c && c.r === 'T') finds.push({ role: role, i: i, c: c }); }); });
+  const img = function (id) {
+    if (!id) return '';
+    try { const f = DriveApp.getFileById(id); let b = null; try { b = f.getThumbnail(); } catch (x) {} if (!b) b = f.getBlob(); return '<img src="data:image/jpeg;base64,' + Utilities.base64Encode(b.getBytes()) + '" style="width:90px">'; } catch (x) { return ''; }
+  };
+  const nsl = all.filter(noStock);
+  let h = '<html><head><meta charset="utf-8"><style>body{font-family:Arial,sans-serif;font-size:10px;color:#17191c}h1{font-size:17px;margin:0}h2{font-size:13px;margin:16px 0 6px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:3px 5px;text-align:left;vertical-align:top}th{background:#17191c;color:#fff}.r{text-align:right}.bad{color:#b3261e;font-weight:bold}.sig td{border:0;padding-top:50px}</style></head><body>';
+  h += '<h1>Laporan Monitoring &amp; Sampling Price Tag PHJ</h1><p>' + e(CFG.STORE) + ' | Tarikan ' + fd(date) + ' (' + all.length + ' item) | Minggu SM ' + fd(day.week) + ' | Batas pasang ' + e(jam) + ' | Dibuat ' + e(fmtT(nowIso_())) + '</p>';
+  h += '<h2>Ringkasan</h2><table><tr><th>Pemeriksaan</th><th>Item</th><th>Selesai</th><th>Sesuai</th><th>Tidak sesuai</th><th>Tidak ada stok</th><th>Belum</th><th>Keterangan</th></tr>';
+  h += '<tr><td>TL Commercial (semua item)</td><td class="r">' + all.length + '</td><td class="r">' + tl.sel + '</td><td class="r">' + tl.s + '</td><td class="r">' + tl.t + '</td><td class="r">' + tl.n + '</td><td class="r">' + tl.todo + '</td><td>' + nLate + ' difoto lewat jam buka</td></tr>';
+  h += '<tr><td>MOD (sampling harian)</td><td class="r">' + mi.length + '</td><td class="r">' + mc.sel + '</td><td class="r">' + mc.s + '</td><td class="r">' + mc.t + '</td><td class="r">' + mc.n + '</td><td class="r">' + mc.todo + '</td><td>' + (md ? '' : 'Daftar sampling belum dibuat') + '</td></tr>';
+  h += '<tr><td>Store Manager (sampling mingguan)</td><td class="r">' + si.length + '</td><td class="r">' + sc.sel + '</td><td class="r">' + sc.s + '</td><td class="r">' + sc.t + '</td><td class="r">' + sc.n + '</td><td class="r">' + sc.todo + '</td><td>Target ' + e(s.sm || 50) + '% = ' + target + ' dari ' + items.length + ' item minggu ini: ' + (sc.sel >= target && items.length ? 'TERCAPAI' : 'belum tercapai') + '</td></tr></table>';
+  h += '<h2>Per kategori</h2><table><tr><th>Kategori</th><th>Item</th><th>Tdk ada stok</th><th>TL difoto</th><th>% TL</th><th>TL tdk sesuai</th><th>MOD dicek</th></tr>';
+  cats.forEach(function (c) { const its = all.filter(function (i) { return i.cat === c; }); const o = cnt(its, 'TL'); h += '<tr><td>' + e(c) + '</td><td class="r">' + its.length + '</td><td class="r">' + o.n + '</td><td class="r">' + (o.s + o.t) + '</td><td class="r">' + pc(o.s + o.t, its.length - o.n) + '</td><td class="r">' + o.t + '</td><td class="r">' + its.filter(function (i) { return C.MOD[i.key] && C.MOD[i.key].r !== 'N'; }).length + '</td></tr>'; });
+  h += '</table><h2>Temuan tidak sesuai (' + finds.length + ')</h2>';
+  if (finds.length) {
+    h += '<table><tr><th>Foto</th><th>Pemeriksa</th><th>Item</th><th>Harga sistem</th><th>Harga di label</th><th>Waktu</th><th>Catatan</th></tr>';
+    finds.slice(0, 60).forEach(function (f) { h += '<tr><td>' + img(f.c.ph) + '</td><td>' + e(ROLES[f.role]) + '<br>' + e(f.c.by) + '</td><td>' + e(f.i.code) + '<br>' + e(f.i.desc) + '<br>' + e(f.i.cat) + '</td><td>' + rp(f.i.nw) + '<br>(lama ' + rp(f.i.old) + ')</td><td>' + e((f.c.p || []).map(rp).join(' / ') || '-') + '</td><td>' + e(fmtT(f.c.t)) + '</td><td>' + e(f.c.n) + '</td></tr>'; });
+    h += '</table>';
+  } else h += '<p>Tidak ada temuan.</p>';
+  h += '<h2>Item tidak ada stok - tidak difoto (' + nsl.length + ')</h2>';
+  if (nsl.length) { h += '<table><tr><th>Item code</th><th>Deskripsi</th><th>Kategori</th><th>Harga baru</th><th>Ditandai</th></tr>'; nsl.forEach(function (i) { const r = noStock(i); const c = C[r][i.key]; h += '<tr><td>' + e(i.code) + '</td><td>' + e(i.desc) + '</td><td>' + e(i.cat) + '</td><td class="r">' + rp(i.nw) + '</td><td>' + e(ROLES[r] + ' - ' + c.by + ' ' + fmtT(c.t)) + '</td></tr>'; }); h += '</table>'; }
+  else h += '<p>Tidak ada.</p>';
+  h += '<h2>Detail semua item</h2><table><tr><th>No</th><th>Item code</th><th>Deskripsi</th><th>Kategori</th><th>Lama</th><th>Baru</th><th>TL</th><th>Waktu foto</th><th>Lewat jam buka</th><th>MOD</th><th>SM</th><th>Catatan</th></tr>';
+  all.forEach(function (i, k) { const t = C.TL[i.key]; const x = st(i, 'TL'); const v = x === 'todo' ? 'Belum' : (x === 'n' && !t ? 'Tidak ada stok' : hs(t)); h += '<tr><td>' + (k + 1) + '</td><td>' + e(i.code) + '</td><td>' + e(i.desc) + '</td><td>' + e(i.cat) + '</td><td class="r">' + rp(i.old) + '</td><td class="r">' + rp(i.nw) + '</td><td' + (v === 'Tidak sesuai' ? ' class="bad"' : '') + '>' + v + '</td><td>' + (t && t.r !== 'N' ? e(fmtT(t.t)) : '') + '</td><td>' + (t && t.r !== 'N' ? (late(t) ? 'Ya' : 'Tidak') : '') + '</td><td>' + hs(C.MOD[i.key]) + '</td><td>' + hs(C.SM[i.key]) + '</td><td>' + e([t && t.n, C.MOD[i.key] && C.MOD[i.key].n, C.SM[i.key] && C.SM[i.key].n].filter(Boolean).join(' | ')) + '</td></tr>'; });
+  h += '</table><table class="sig"><tr><td>Dibuat oleh (TL Commercial)<br><br><br>(.............................)</td><td>Diperiksa oleh (MOD)<br><br><br>(.............................)</td><td>Diketahui oleh (Store Manager)<br><br><br>(.............................)</td></tr></table></body></html>';
+
+  const folder = dateFolder_(date);
+  const pdfName = 'Laporan_PriceTag_PHJ_' + date + '.pdf';
+  const csvName = 'Hasil_PriceTag_' + date + '.csv';
+  [pdfName, csvName].forEach(function (n) { const it = folder.getFilesByName(n); while (it.hasNext()) it.next().setTrashed(true); });
+  const pdf = folder.createFile(Utilities.newBlob(h, 'text/html', 'r.html').getAs('application/pdf').setName(pdfName));
+  const L = [['Tanggal Tarikan', 'Item Code', 'Kategori', 'Deskripsi', 'Harga Baru', 'TL Hasil', 'TL Harga di Label', 'TL Waktu Foto', 'TL Lewat Jam Buka', 'MOD Hasil', 'SM Hasil', 'Catatan']];
+  all.forEach(function (i) {
+    const t = C.TL[i.key], m = C.MOD[i.key], sm2 = C.SM[i.key];
+    const h2 = function (c) { return c ? (c.r === 'S' ? 'OK' : c.r === 'N' ? 'Tidak ada stok' : 'Tidak Sesuai') : ''; };
+    L.push([fd(date), "'" + i.code, i.cat, i.desc, i.nw, t ? (t.r === 'N' ? 'Tidak Ada Display (tidak ada stok)' : 'Sudah dipasang - ' + h2(t)) : noStock(i) ? 'Tidak Ada Display (tidak ada stok)' : 'Belum difoto',
+      t && t.p ? t.p.join(' / ') : '', t ? fmtT(t.t) : '', t && t.r !== 'N' ? (late(t) ? 'YA' : 'TIDAK') : '', h2(m), h2(sm2), [t && t.n, m && m.n, sm2 && sm2.n].filter(Boolean).join(' | ')]);
+  });
+  const csv = L.map(function (r) { return r.map(function (v) { v = String(v == null ? '' : v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(';'); }).join('\r\n');
+  folder.createFile(Utilities.newBlob('\uFEFF' + csv, 'text/csv', csvName));
+  return { pdf: pdf, folder: folder };
+}

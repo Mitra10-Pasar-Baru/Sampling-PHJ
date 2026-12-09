@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sampling Price Tag PHJ</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;800&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: practical floor tool, quick and clear, made for one thumb in a store aisle.
+   IDEA: the yellow shelf price label itself - every card behaves like a tag on the rack.
+   PICTURE: a big shelf tag at the top showing today's progress (difoto / total) with its bar.
+   COLOUR and TYPE: tag yellow + charcoal ink, one orange for the camera action; Barlow Condensed for prices, Barlow for text.
+   LAYOUT: one column up to 760px; role switch, date, tag, camera, then the work list. */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#111315);--ink:light-dark(#17191c,#eef0f2);--mut:light-dark(#5d636b,#a3a9b1);
+--card:light-dark(#f3f4f6,#1b1e22);--line:light-dark(#dfe2e6,#2c3137);--tag:#ffd60a;--tagink:#17191c;
+--cam:#ff6a00;--ok:light-dark(#0f7a3e,#4ad685);--okbg:light-dark(#dcf5e6,#123222);--bad:light-dark(#b3261e,#ff8a80);--badbg:light-dark(#fde3e1,#3a1714);
+--warn:light-dark(#8a5a00,#ffcc66);--warnbg:light-dark(#fff1cc,#33280f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:760px;margin:0 auto;padding:0 16px 80px}
+header{background:#17191c;color:#fff;padding:14px 0 12px}
+header .wrap{padding-bottom:0}
+.brand{display:flex;gap:12px;align-items:center}
+.brand h1{font:800 26px/1.05 "Barlow Condensed",sans-serif;margin:0;letter-spacing:.2px}
+.brand p{margin:2px 0 0;color:#b9bec5;font-size:14px}
+.tico{width:40px;height:30px;background:var(--tag);border-radius:4px;position:relative;flex:none}
+.tico::after{content:"";position:absolute;left:7px;top:11px;width:8px;height:8px;border-radius:50%;background:#17191c}
+.seg{display:flex;gap:4px;background:#2a2e33;border-radius:10px;padding:4px;margin-top:12px}
+.seg button{flex:1;min-height:44px;border:0;border-radius:7px;background:transparent;color:#d6dade;font:600 15px Barlow;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--tag);color:#17191c}
+.ctx{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap;font-size:14px;color:#b9bec5}
+.ctx select{font:600 16px Barlow;min-height:40px;border-radius:8px;border:0;padding:0 10px;background:#fff;color:#17191c}
+nav.tabs{display:flex;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+nav.tabs button{flex:1;min-height:48px;border:0;background:none;color:var(--mut);font:600 16px Barlow;border-bottom:3px solid transparent;cursor:pointer}
+nav.tabs button[aria-selected=true]{color:var(--ink);border-color:var(--cam)}
+.tag{background:var(--tag);color:var(--tagink);border-radius:6px;padding:18px 20px 16px;margin-top:18px;position:relative;box-shadow:0 2px 0 #c9a800}
+.tag::before{content:"";position:absolute;right:18px;top:16px;width:12px;height:12px;border-radius:50%;background:var(--bg)}
+.tag h2{font:600 17px/1.2 Barlow;margin:0 40px 6px 0}
+.big{font:800 clamp(52px,14vw,84px)/0.95 "Barlow Condensed",sans-serif;letter-spacing:-1px}
+.big small{font-size:.42em;font-weight:600;letter-spacing:0}
+.bar{height:10px;background:rgba(0,0,0,.14);border-radius:5px;overflow:hidden;margin:12px 0 8px}
+.bar i{display:block;height:100%;background:#17191c;border-radius:5px;transition:width .4s}
+.tag .sub{font-size:14px;display:flex;gap:14px;flex-wrap:wrap}
+.cams{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:10px;margin-top:14px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:600 16px Barlow;padding:0 16px;cursor:pointer;text-align:center}
+.btn.cam{background:var(--cam);border-color:var(--cam);color:#fff;font-size:18px;min-height:60px}
+.btn.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn.okb{background:var(--ok);border-color:var(--ok);color:#fff}
+.btn.badb{background:var(--bad);border-color:var(--bad);color:#fff}
+.btn:disabled{opacity:.5;cursor:default}
+.btn:focus-visible,select:focus-visible,input:focus-visible,button:focus-visible{outline:3px solid var(--cam);outline-offset:2px}
+.chk{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:15px;color:var(--mut)}
+.chk input{width:20px;height:20px}
+.note{font-size:14px;color:var(--mut);margin:8px 0}
+.queue{margin-top:14px;display:grid;gap:8px}
+.job{display:flex;gap:10px;align-items:center;background:var(--card);border-radius:10px;padding:8px;border:1px solid var(--line)}
+.job img{width:52px;height:52px;object-fit:cover;border-radius:6px;flex:none}
+.job .t{flex:1;font-size:14px}
+.job b{display:block;font-size:15px}
+.filters{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr));gap:8px;margin:20px 0 10px}
+#netBar{background:#b3261e;color:#fff;text-align:center;font-size:14px;padding:6px}
+input[type=search],input[type=text],input[type=time],input[type=number],select,textarea{font:16px Barlow;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 10px;width:100%}
+textarea{padding:8px 10px;min-height:64px}
+ul.items{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.it{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;background:var(--card);border-radius:10px;padding:12px 12px 12px 14px;border-left:6px solid var(--line);cursor:pointer}
+.it.s{border-left-color:var(--ok)}.it.t{border-left-color:var(--bad)}.it.n{border-left-color:var(--warn);opacity:.85}
+.it .d{font-weight:600;font-size:15px;line-height:1.3}
+.it .m{font-size:13px;color:var(--mut)}
+.it .p{font:800 24px/1 "Barlow Condensed",sans-serif;text-align:right;white-space:nowrap}
+.it .p s{display:block;font:600 13px Barlow;color:var(--mut)}
+.chip{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:20px;background:var(--line);color:var(--ink);white-space:nowrap}
+.chip.s{background:var(--okbg);color:var(--ok)}.chip.t{background:var(--badbg);color:var(--bad)}.chip.w{background:var(--warnbg);color:var(--warn)}
+.empty{padding:28px 16px;text-align:center;color:var(--mut);background:var(--card);border-radius:10px}
+h3{font:800 24px/1.1 "Barlow Condensed",sans-serif;margin:26px 0 10px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.kpi{background:var(--card);border-radius:10px;padding:12px}
+.kpi span{display:block;font-size:13px;color:var(--mut)}
+.kpi b{font:800 32px/1.1 "Barlow Condensed",sans-serif}
+.kpi i{font-style:normal;font-size:13px;color:var(--mut)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left;white-space:normal}
+th{font-weight:700;color:var(--mut);font-size:12px}
+.finds{display:grid;gap:8px}
+.find{display:flex;gap:10px;background:var(--card);border-radius:10px;padding:8px}
+.find img{width:72px;height:72px;object-fit:cover;border-radius:6px;flex:none;cursor:pointer;background:var(--line)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.panel{background:var(--card);border-radius:10px;padding:14px;margin-top:10px}
+.panel label{display:block;font-size:14px;color:var(--mut);margin-bottom:10px}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.sheet[hidden]{display:none}
+.sheet .box{background:var(--bg);width:100%;max-width:760px;max-height:94vh;overflow:auto;border-radius:16px 16px 0 0;padding:16px}
+.sheet img.ph{width:100%;max-height:42vh;object-fit:contain;background:#000;border-radius:10px}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.cmp div{background:var(--card);border-radius:10px;padding:10px}
+.cmp span{display:block;font-size:13px;color:var(--mut)}
+.cmp b{font:800 28px/1.1 "Barlow Condensed",sans-serif}
+.pick{max-height:200px;overflow:auto;display:grid;gap:4px;margin-top:6px}
+.pick button{text-align:left;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:8px;font:14px Barlow;cursor:pointer;min-height:44px}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#17191c;color:#fff;padding:10px 16px;border-radius:10px;font-size:15px;z-index:30;max-width:90vw;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.on{opacity:1}
+.hide{display:none!important}
+@media(max-width:600px){.filters{grid-template-columns:1fr 1fr}.filters input{grid-column:1/-1}.cams{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+.vsel{font:600 13px Barlow;min-height:36px;border-radius:8px;border:0;padding:0 8px;background:#2a2e33;color:#fff;width:auto}
+body.wide .wrap{max-width:1440px}
+body.wide ul.items{grid-template-columns:repeat(auto-fill,minmax(360px,1fr))}
+body.wide .queue{grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}
+body.wide .finds{grid-template-columns:repeat(auto-fill,minmax(420px,1fr))}
+body.wide #v-foto .tag{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 24px;align-items:end}
+body.wide #v-foto .tag h2,body.wide #v-foto .tag .sub{grid-column:1/-1}
+body.wide .sheet .box{max-width:900px;border-radius:16px;margin-bottom:4vh}
+body.wide .sheet{align-items:center}
+body.narrow .wrap{max-width:480px}
+.lnk{background:none;border:0;color:#ffd60a;font:600 14px Barlow;text-decoration:underline;cursor:pointer;min-height:40px;padding:0 4px}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="brand"><div class="tico" aria-hidden="true"></div><div><h1>Sampling Price Tag PHJ</h1><p id="store">Mitra10 Pasar Baru - TGR</p></div></div>
+  <div class="seg" id="roles">
+    <button data-role="TL">TL Commercial</button><button data-role="MOD">MOD</button><button data-role="SM">Store Manager</button>
+  </div>
+  <div class="ctx"><label for="dateSel">Tarikan</label><select id="dateSel"><option>Memuat…</option></select><span id="who"></span> <button class="lnk" id="logout">Ganti petugas</button><span id="conn"></span>
+    <select id="viewSel" class="vsel hide" aria-label="Tampilan"><option value="auto">Tampilan: otomatis</option><option value="hp">Tampilan: HP</option><option value="wide">Tampilan: lebar (komputer)</option></select></div>
+</div></header>
+<nav class="tabs wrap" style="padding-bottom:0" role="tablist">
+  <button data-v="foto" aria-selected="true">Foto</button><button data-v="rekap" aria-selected="false">Rekap</button><button data-v="data" aria-selected="false">Data tarikan</button>
+</nav>
+<main class="wrap">
+<section id="v-foto">
+  <div class="tag">
+    <h2 id="taskTitle">Memuat data…</h2>
+    <div class="big" id="bigNum">–</div>
+    <div class="bar"><i id="barFill" style="width:0"></i></div>
+    <div class="sub" id="taskSub"></div>
+  </div>
+  <div id="sampleBox"></div>
+  <div class="cams" id="camRow">
+    <label class="btn cam"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 3 7.2 5H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3H9Zm3 5a5 5 0 1 1 0 10 5 5 0 0 1 0-10Zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z"/></svg>Foto price tag<input id="camIn" type="file" accept="image/*" capture="environment" hidden></label>
+    <label class="btn">Pilih dari galeri<input id="galIn" type="file" accept="image/*" multiple hidden></label>
+  </div>
+  <label class="chk"><input type="checkbox" id="autoSave" checked> Simpan otomatis jika harga di foto sama dengan harga sistem</label>
+  <p class="note">Foto dibaca otomatis (OCR Google Drive): item dikenali dari item code/barcode di label, lalu harganya dicocokkan dengan harga sistem. Yang tidak yakin masuk antrean "Perlu dicek".</p>
+  <div class="queue" id="queue"></div>
+  <div class="filters">
+    <input type="search" id="q" placeholder="Cari item code / nama barang / brand">
+    <select id="fSt"><option value="todo">Belum dikerjakan</option><option value="all">Semua</option><option value="s">Sesuai</option><option value="t">Tidak sesuai</option><option value="n">Tidak ada stok</option></select>
+    <select id="fCat"><option value="all">Semua kategori</option></select>
+    <select id="fMB"><option value="all">Semua master brand</option></select>
+  </div>
+  <ul class="items" id="list"></ul>
+  <div class="row" style="justify-content:center;margin-top:10px"><button class="btn hide" id="more">Tampilkan lebih banyak</button></div>
+</section>
+
+<section id="v-rekap" hidden>
+  <div class="panel" style="margin-top:18px"><div class="row"><button class="btn cam" id="pdfBtn" style="min-height:52px">Cetak laporan PDF</button><button class="btn" id="copyBtn">Salin hasil (untuk Excel)</button></div>
+    <p class="note" style="margin-bottom:0" id="pdfNote">PDF berisi ringkasan TL, MOD, SM, rekap per kategori, temuan tidak sesuai dengan foto, item tidak ada stok, detail semua item dan kolom tanda tangan. Salinannya juga tersimpan di Google Drive toko.</p></div>
+  <h3 id="rkTitle">Rekap</h3>
+  <div class="cards" id="rkTL"></div>
+  <h3>Sampling MOD (harian)</h3><div class="cards" id="rkMOD"></div>
+  <h3 id="rkSMt">Sampling SM (mingguan)</h3><div class="cards" id="rkSM"></div>
+  <h3>Per kategori</h3>
+  <div class="scroll"><table id="rkCat"></table></div>
+  <h3>Temuan tidak sesuai</h3>
+  <div class="finds" id="rkFind"></div>
+</section>
+
+<section id="v-data" hidden>
+  <h3>Upload data tarikan PHJ</h3>
+  <div class="panel" id="upPanel">
+    <p class="note" style="margin-top:0">Pilih file CSV "Selling Price Changes Report" (format seperti PHJ.CSV). Tanggal diambil dari baris Period. Bisa dilakukan TL Commercial atau Store Manager.</p>
+    <label class="btn pri">Pilih file CSV<input id="csvIn" type="file" accept=".csv,.CSV,text/csv,text/plain" hidden></label>
+    <div id="csvPrev"></div>
+  </div>
+  <h3>Tarikan tersimpan &amp; arsip</h3>
+  <p class="note">Setiap hari jam 06:00 tarikan hari sebelumnya otomatis diarsip (PDF + CSV) ke folder tanggalnya di Google Drive toko, bersama semua foto.</p>
+  <div class="scroll"><table id="dateTbl"></table></div>
+  <div class="row hide" id="arcRow" style="margin-top:10px"><button class="btn" id="arcBtn">Arsipkan sekarang</button></div>
+  <h3>Pengaturan</h3>
+  <div class="panel" id="setPanel">
+    <label>Jam buka toko (batas waktu pasang)<input type="time" id="sJam"></label>
+    <label>Sampel MOD per kategori per hari (%)<input type="number" id="sMod" min="1" max="100"></label>
+    <label>Target sampel SM per minggu (%)<input type="number" id="sSm" min="1" max="100"></label>
+    <button class="btn pri" id="saveSet">Simpan pengaturan</button>
+    <p class="note" id="setNote">Hanya Store Manager yang bisa mengubah pengaturan.</p>
+  </div>
+</section>
+</main>
+
+<div class="sheet" id="sheet" hidden><div class="box" id="sheetBox"></div></div>
+<div id="toast" role="status"></div>
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rp=n=>n==null||n===''?'–':'Rp'+Number(n).toLocaleString('id-ID');
+const ls={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}},del(k){try{localStorage.removeItem(k)}catch{}}};
+const ROLES={TL:'TL Commercial',MOD:'MOD',SM:'Store Manager'};
+const LIMIT={boot:25000,getDay:45000,login:25000};
+const call=(fn,...a)=>new Promise((res,rej)=>{let done=false;const t=setTimeout(()=>{if(!done){done=true;rej('SERVER_DIAM')}},LIMIT[fn]||120000);
+  google.script.run.withSuccessHandler(v=>{if(!done){done=true;clearTimeout(t);res(v)}}).withFailureHandler(e=>{if(!done){done=true;clearTimeout(t);rej(e&&e.message?e.message:String(e))}})[fn](...a)});
+const SLOW_MSG='Server tidak merespons. Jika browser ini login ke lebih dari satu akun Google, buka link di Tab Samaran (Incognito) atau browser yang tidak login Google, lalu coba lagi.';
+const TRANSIENT=/network|timed? ?out|timeout|unavailable|lock|try again|coba lagi|too many|invoked too many|internal|failed to fetch|server error|error 5\d\d|NetworkError/i;
+async function api(fn,...a){for(let k=0;;k++){try{return await call(fn,...a)}catch(e){if(e==='SERVER_DIAM'){if(k<1&&fn!=='readTag'){continue}throw SLOW_MSG}if(k<2&&TRANSIENT.test(String(e))){await new Promise(r=>setTimeout(r,1500*(k+1)));continue}if(/permission|izin|403|authoriz/i.test(String(e)))throw String(e)+' — '+SLOW_MSG;throw e}}}
+let auth=null;try{auth=JSON.parse(ls.get('phj-auth')||'null')}catch{}
+const S={role:auth?.role||'TL',date:null,dates:[],items:{},checks:{TL:{},MOD:{},SM:{}},samples:{},set:{jam:'08:00',mod:10,sm:50},
+  view:'foto',shown:60,jobs:[],running:0,week:null,loading:false};
+
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),2800)}
+function weekStart(d){const p=d.split('-').map(Number);const x=new Date(Date.UTC(p[0],p[1]-1,p[2]));x.setUTCDate(x.getUTCDate()-(x.getUTCDay()+6)%7);return x.toISOString().slice(0,10)}
+function fmtD(d){if(!d)return'';const[y,m,dd]=d.split('-');return dd+'/'+m+'/'+y}
+function fmtT(t){if(!t)return'';return t.slice(8,10)+'/'+t.slice(5,7)+' '+t.slice(11,16)}
+const strip=s=>String(s||'').replace(/\D/g,'').replace(/^0+/,'');
+const dmeta=d=>S.dates.find(x=>x.date===d);
+const weekItems=()=>Object.values(S.items).flat();
+const sheetOpen=()=>!$('sheet').hidden;
+
+/* ---------- parsing ---------- */
+function pNum(s){s=String(s||'').trim();if(/[.,]\d{2}$/.test(s)&&s.length>3)s=s.slice(0,-3);const n=Number(s.replace(/[.,\s]/g,''));return isFinite(n)?n:0}
+function pDate(s){const m=String(s||'').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);if(!m)return'';let y=+m[3];if(y<100)y+=2000;return y+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0')}
+function parsePHJ(text){
+  let period='',site='';const map=new Map();
+  for(const raw of text.split(/\r?\n/)){const l=raw.trim();if(!l)continue;
+    if(/^Period;/i.test(l)){period=pDate(l.split(';')[1]);continue}
+    const f=l.split(';');if(f.length<15||!/^\d+$/.test(f[0].trim())||f[3].trim().length<6)continue;
+    site=f[1].trim();
+    map.set(f[3].trim(),[f[3].trim(),f[2].trim(),f[4].trim(),f[10].trim(),f[12].trim(),pNum(f[13]),pNum(f[14]),pDate(f[15]),(f[8]||'').trim()]);}
+  return{period,site,rows:[...map.values()]};
+}
+function parseOCR(text){
+  const t=String(text||'');const all=(re,g)=>{const out=[];let m;while((m=re.exec(t)))out.push(m[g]);return out};
+  const codes=all(/(^|\D)(\d{10})(?!\d)/g,2);const bcs=all(/(^|\D)(\d{13})(?!\d)/g,2);
+  const ps=new Set();
+  for(const raw of all(/(^|[^\d.,])(\d{1,3}(?:[.,]\d{3})+|\d{4,8})(?:[.,]\d{2})?(?!\d)/g,2)){const dg=raw.replace(/[.,]/g,'');const n=+dg;if(n>=1000&&n<=200000000&&!codes.some(c=>c.includes(dg))&&!bcs.some(c=>c.includes(dg)))ps.add(n)}
+  return{terbaca:t.trim().length>3,item_code:codes[0]||null,codes,barcode:bcs[0]||null,text:t,harga:[...ps]};
+}
+function matchItem(o,pool){
+  if(!o)return{it:null,how:''};
+  for(const c of o.codes||[]){const m=pool.find(i=>strip(i.code)===strip(c));if(m)return{it:m,how:'kode'}}
+  if(o.barcode){const m=pool.find(i=>i.bc===o.barcode);if(m)return{it:m,how:'barcode'}}
+  const words=new Set(String(o.text||'').toUpperCase().split(/[^A-Z0-9.]+/).filter(w=>w.length>1));
+  if(words.size<2)return{it:null,how:''};
+  let best=null,bs=0,second=0;
+  for(const i of pool){const dw=i.desc.toUpperCase().split(/[^A-Z0-9.]+/).filter(w=>w.length>1);if(!dw.length)continue;let n=0;for(const w of dw)if(words.has(w))n++;const sc=n/dw.length;if(sc>bs){second=bs;bs=sc;best=i}else if(sc>second)second=sc}
+  return bs>=0.6&&bs-second>=0.15?{it:best,how:'nama'}:{it:null,how:''};
+}
+function verdict(it,o){
+  if(!it||!o)return{v:null,why:''};
+  if(!o.terbaca)return{v:null,why:'Label tidak terbaca'};
+  if(!o.harga.length)return{v:null,why:'Harga tidak terbaca'};
+  if(o.harga.includes(it.nw))return{v:'S',why:''};
+  if(it.old!==it.nw&&o.harga.includes(it.old))return{v:'T',why:'Price tag masih harga lama'};
+  return{v:null,why:'Harga sistem tidak ditemukan di label, cek manual'};
+}
+
+/* ---------- data ---------- */
+async function loadBoot(){
+  const b=await api('boot');S.dates=b.dates;S.set=b.set;$('store').textContent=b.store;S.today=b.today;
+  const want=ls.get('phj-date');
+  if(!S.date||!dmeta(S.date))S.date=(want&&dmeta(want))?want:(S.dates[0]?.date||null);
+  $('dateSel').innerHTML=S.dates.length?S.dates.map(d=>`<option value="${esc(d.date)}">${esc(fmtD(d.date))} · ${d.count} item</option>`).join(''):'<option>Belum ada tarikan</option>';
+  if(S.date)$('dateSel').value=S.date;
+}
+async function loadDay(){
+  if(!S.date){render();return}
+  S.loading=true;
+  try{const d=await api('getDay',S.date);S.week=d.week;S.items={};
+    for(const r of d.items){(S.items[r[0]]=S.items[r[0]]||[]).push({date:r[0],code:r[1],bc:r[2],cat:r[3],desc:r[4],uom:r[5],old:r[6],nw:r[7],end:r[8],mb:r[9]||'',key:r[0]+'|'+r[1]})}
+    S.checks={TL:{},MOD:{},SM:{}};for(const c of d.checks)if(S.checks[c.role])S.checks[c.role][c.date+'|'+c.code]=c;
+    S.samples=d.samples;$('conn').textContent='';
+  }catch(e){$('conn').textContent='Gagal memuat: '+e}
+  S.loading=false;fillCats();render();
+}
+async function refresh(){if(document.hidden||S.loading||sheetOpen()||S.running)return;try{await loadBoot();await loadDay()}catch{}}
+setInterval(refresh,45000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+
+/* ---------- status & scope ---------- */
+function noStock(it){for(const r of ['TL','MOD','SM']){const c=S.checks[r]?.[it.key];if(c&&c.r==='N')return r}return null}
+function statusOf(it,role=S.role){const r=S.checks[role]?.[it.key];if(r)return r.r==='S'?'s':r.r==='N'?'n':'t';return noStock(it)?'n':'todo'}
+function isLate(r,date){if(!r||!r.t||r.r==='N')return false;return r.t>date+'T'+(S.set.jam||'08:00')+':59'}
+function scopeItems(){
+  if(!S.date)return[];
+  if(S.role==='TL')return S.items[S.date]||[];
+  const smp=S.role==='MOD'?S.samples['MOD_'+S.date]:S.samples['SM_'+weekStart(S.date)];
+  if(!smp)return[];const all={};for(const it of weekItems())all[it.key]=it;
+  return (smp.keys||[]).map(k=>all[k]).filter(Boolean);
+}
+
+/* ---------- render ---------- */
+function fillMB(){
+  const cat=$('fCat').value;const mbs=[...new Set(scopeItems().filter(i=>cat==='all'||i.cat===cat).map(i=>i.mb).filter(Boolean))].sort();
+  const sel=$('fMB');const v=sel.value;
+  sel.innerHTML='<option value="all">Semua master brand</option>'+mbs.map(c=>`<option>${esc(c)}</option>`).join('');
+  if(mbs.includes(v))sel.value=v;
+}
+function fillCats(){
+  const cats=[...new Set(scopeItems().map(i=>i.cat))].sort();const sel=$('fCat');const v=sel.value;
+  sel.innerHTML='<option value="all">Semua kategori</option>'+cats.map(c=>`<option>${esc(c)}</option>`).join('');
+  if(cats.includes(v))sel.value=v;fillMB();
+}
+function render(){
+  document.querySelectorAll('#roles button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.role===S.role));
+  $('who').textContent=auth?auth.name+' · '+ROLES[auth.role]:'';
+  if(S.view==='foto')renderFoto();else if(S.view==='rekap')renderRekap();else renderData();
+}
+function renderFoto(){
+  const items=scopeItems();const done=items.filter(i=>statusOf(i)!=='todo');const bad=done.filter(i=>statusOf(i)==='t');const ns=done.filter(i=>statusOf(i)==='n').length;
+  const titles={TL:'Foto semua price tag yang berubah di tarikan ini',MOD:'Sampling harian MOD, semua kategori',SM:'Sampling mingguan SM (target '+S.set.sm+'%)'};
+  $('taskTitle').textContent=S.date?titles[S.role]:'Belum ada data tarikan. Upload dulu di tab Data tarikan.';
+  $('bigNum').innerHTML=items.length?`${done.length}<small> / ${items.length} selesai</small>`:'–';
+  $('barFill').style.width=items.length?(done.length/items.length*100)+'%':'0';
+  const sub=[];
+  if(S.date){sub.push('Tarikan '+fmtD(S.date));
+    if(S.role==='TL'){const late=done.filter(i=>isLate(S.checks.TL[i.key],i.date)).length;sub.push('Batas pasang '+S.set.jam);if(late)sub.push(late+' difoto lewat jam buka')}
+    if(S.role==='SM')sub.push('Minggu '+fmtD(weekStart(S.date)));
+    sub.push((done.length-ns)+' difoto');if(ns)sub.push(ns+' tidak ada stok');sub.push(bad.length+' tidak sesuai');}
+  $('taskSub').innerHTML=sub.map(s=>`<span>${esc(s)}</span>`).join('');
+  renderSampleBox();
+  $('camRow').classList.toggle('hide',!S.date||(S.role!=='TL'&&!items.length));
+  renderQueue();
+  const q=$('q').value.trim().toLowerCase(),st=$('fSt').value,cat=$('fCat').value;
+  const mb=$('fMB').value;
+  const list=items.filter(i=>(st==='all'||statusOf(i)===st)&&(cat==='all'||i.cat===cat)&&(mb==='all'||i.mb===mb)&&(!q||i.code.includes(q)||i.desc.toLowerCase().includes(q)||i.bc.includes(q)||i.mb.toLowerCase().includes(q)));
+  $('list').innerHTML=list.length?list.slice(0,S.shown).map(i=>{const s=statusOf(i);const r=S.checks[S.role]?.[i.key];
+    return `<li class="it ${s==='todo'?'':s}" data-k="${esc(i.key)}" tabindex="0"><div><div class="d">${esc(i.desc)}</div>
+    <div class="m">${esc(i.code)} · ${esc(i.cat)}${i.mb?' · '+esc(i.mb):''} · ${esc(i.uom)}${S.role==='SM'?' · '+esc(fmtD(i.date)):''}</div>
+    <div style="margin-top:4px">${s==='s'?'<span class="chip s">Sesuai</span>':s==='t'?'<span class="chip t">Tidak sesuai</span>':s==='n'?'<span class="chip w">Tidak ada stok</span>':'<span class="chip">Belum difoto</span>'}${r?` <span class="m">${esc(fmtT(r.t))} · ${esc(r.by)}</span>`:''}</div></div>
+    <div class="p">${esc(rp(i.nw))}<s>dari ${esc(rp(i.old))}</s></div></li>`}).join(''):`<li class="empty">${items.length?'Tidak ada item untuk filter ini.':S.role==='TL'?'Belum ada item.':'Daftar sampling belum dibuat.'}</li>`;
+  $('more').classList.toggle('hide',list.length<=S.shown);
+}
+function renderSampleBox(){
+  const b=$('sampleBox');if(S.role==='TL'||!S.date){b.innerHTML='';return}
+  const isMod=S.role==='MOD';const smp=isMod?S.samples['MOD_'+S.date]:S.samples['SM_'+weekStart(S.date)];
+  const pct=isMod?S.set.mod:S.set.sm;
+  if(!smp){const pool=isMod?(S.items[S.date]||[]):weekItems();
+    b.innerHTML=`<div class="panel"><p style="margin:0 0 10px">${isMod?'Daftar sampling MOD hari ini':'Daftar sampling SM minggu ini'} belum dibuat. Sistem memilih acak ${pct}% item per kategori (minimal 1 per kategori, item tanpa stok tidak ikut) dari ${pool.length} item.</p><button class="btn pri" id="mkSmp" ${pool.length?'':'disabled'}>Buat daftar sampling</button></div>`;
+    $('mkSmp').onclick=()=>makeSample();return}
+  const newDates=isMod?[]:Object.keys(S.items).filter(d=>!(smp.dates||[]).includes(d));
+  b.innerHTML=newDates.length?`<div class="panel"><p style="margin:0 0 10px">Ada tarikan baru minggu ini (${newDates.map(fmtD).join(', ')}) yang belum masuk sampel.</p><button class="btn pri" id="addSmp">Tambah ${pct}% sampel dari tarikan baru</button></div>`:'';
+  if($('addSmp'))$('addSmp').onclick=()=>makeSample();
+}
+async function makeSample(){
+  if(!await need(S.role))return;
+  try{const r=await api('makeSample',auth,S.role,S.date);toast((r.added??r.keys.length)+' item masuk daftar sampling');await loadDay()}catch(e){toast(e)}
+}
+
+/* ---------- login ---------- */
+function need(role){
+  if(auth&&auth.role===role&&auth.pin&&auth.name)return Promise.resolve(true);
+  return new Promise(res=>{
+    const opts=Object.entries(ROLES).map(([k,v])=>`<option value="${k}" ${k===role?'selected':''}>${esc(v)}</option>`).join('');
+    $('sheetBox').innerHTML=`<h3 style="margin-top:0">Masuk</h3>
+    <div class="panel"><label>Nama Anda<input type="text" id="lgN" value="${esc(auth?.name||ls.get('phj-name')||'')}" autocomplete="name"></label>
+    <label>Masuk sebagai<select id="lgR">${opts}</select></label>
+    <label id="lgPL">PIN ${esc(ROLES[role])}<input type="password" id="lgP" inputmode="numeric" autocomplete="off"></label>
+    <p class="note" id="lgE"></p><div class="row"><button class="btn pri" id="lgOk">Masuk</button><button class="btn" id="lgC">Batal</button></div></div>
+    <p class="note">PIN diberikan oleh Store Manager sesuai peran. Nama dicatat di setiap hasil foto.</p>`;
+    $('sheet').hidden=false;($('lgN').value?$('lgP'):$('lgN')).focus();
+    $('lgR').onchange=e=>{$('lgPL').firstChild.textContent='PIN '+ROLES[e.target.value];$('lgP').value='';$('lgE').textContent=''};
+    $('lgC').onclick=()=>{$('sheet').hidden=true;res(false)};
+    $('lgP').onkeydown=e=>{if(e.key==='Enter')$('lgOk').click()};
+    $('lgOk').onclick=async()=>{const a={name:$('lgN').value.trim(),role:$('lgR').value,pin:$('lgP').value.trim()};
+      if(!a.name||!a.pin){$('lgE').textContent='Isi nama dan PIN.';return}
+      $('lgOk').disabled=true;$('lgOk').textContent='Memeriksa…';
+      try{await api('login',a);auth=a;ls.set('phj-auth',JSON.stringify(a));ls.set('phj-name',a.name);S.role=a.role;ls.set('phj-role',a.role);S.shown=60;$('fSt').value='todo';$('sheet').hidden=true;fillCats();render();res(a.role===role||!role)}
+      catch(e){$('lgE').textContent=e;$('lgOk').disabled=false;$('lgOk').textContent='Masuk'}};
+  });
+}
+
+/* ---------- photo queue ---------- */
+async function shrink(file){
+  try{const bmp=await createImageBitmap(file,{imageOrientation:'from-image'});const k=Math.min(1,1280/Math.max(bmp.width,bmp.height));
+    const c=document.createElement('canvas');c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+    return c.toDataURL('image/jpeg',0.72)}catch{return await new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(file)})}
+}
+async function addPhotos(files,preset){
+  if(!S.date){toast('Pilih tarikan dulu');return}
+  if(!await need(S.role))return;
+  for(const f of files)S.jobs.unshift({id:Math.random().toString(36).slice(2),file:f,preset:preset||null,st:'antri',url:URL.createObjectURL(f),role:S.role});
+  renderQueue();pump();
+}
+function pump(){if(!navigator.onLine)return;while(S.running<3){const j=S.jobs.slice().reverse().find(x=>x.st==='antri');if(!j)break;S.running++;runJob(j).finally(()=>{S.running--;pump()})}}
+let bd=null;try{if('BarcodeDetector' in window)bd=new BarcodeDetector()}catch{}
+async function scanBarcode(file,pool){
+  if(!bd)return null;
+  try{const bmp=await createImageBitmap(file,{imageOrientation:'from-image'});const codes=await bd.detect(bmp);
+    for(const c of codes){const raw=String(c.rawValue||'').replace(/\D/g,'');if(!raw)continue;
+      const m=pool.find(i=>i.bc===raw||strip(i.bc)===strip(raw)||strip(i.code)===strip(raw));if(m)return m}}catch{}
+  return null;
+}
+async function runJob(j){
+  j.st='baca';j.t0=Date.now();renderQueue();
+  const pool0=j.preset?[j.preset]:(j.role==='TL'?(S.items[S.date]||[]):weekItems());
+  if(!j.preset){const hit=await scanBarcode(j.file,pool0);if(hit){j.it=hit;j.how='barcode';renderQueue()}}
+  try{j.data=await shrink(j.file);const r=await api('readTag',auth,j.data);j.photoId=r.photoId;j.o=parseOCR(r.text);if(r.ocrError)j.why='OCR gagal, cek manual'}
+  catch(e){j.st='cek';j.why=String(e);renderQueue();return}
+  const pool=j.preset?[j.preset]:(j.role==='TL'?(S.items[S.date]||[]):weekItems());
+  if(!j.it||j.preset){const m=j.preset?{it:j.preset,how:'dipilih'}:matchItem(j.o,pool);j.it=m.it;j.how=m.how}
+  if(j.it){const vd=verdict(j.it,j.o);j.v=vd.v;j.why=j.why||vd.why}else j.why=j.why||'Item belum dikenali, pilih manual';
+  if(j.preset&&j.o.codes.length&&!j.o.codes.some(c=>strip(c)===strip(j.preset.code))){j.v=null;j.why='Item code di label berbeda dengan item yang dipilih'}
+  if($('autoSave').checked&&j.v==='S'&&j.it&&j.how!=='nama')await saveJob(j,'S','');else j.st='cek';
+  renderQueue();
+}
+async function saveJob(j,v,note){
+  j.st='simpan';renderQueue();
+  try{const rec=await api('saveCheck',auth,{date:j.it.date,code:j.it.code,r:v,prices:j.o?.harga||[],note:note||'',photoId:j.photoId||'',lama:j.why==='Price tag masih harga lama'});
+    S.checks[rec.role][rec.date+'|'+rec.code]=rec;j.st='ok';toast((v==='S'?'Sesuai':'Tidak sesuai')+' tersimpan: '+j.it.desc.slice(0,40));
+    setTimeout(()=>{S.jobs=S.jobs.filter(x=>x!==j);URL.revokeObjectURL(j.url);renderQueue()},4000);
+  }catch(e){j.st='cek';j.why='Gagal menyimpan: '+e}
+  if(S.view==='foto')renderFoto();else renderQueue();
+}
+function renderQueue(){
+  const lbl={antri:'Menunggu',baca:'Membaca harga di label…',simpan:'Menyimpan…',ok:'Tersimpan',cek:'Perlu dicek – ketuk'};
+  $('queue').innerHTML=S.jobs.map(j=>`<div class="job" data-j="${j.id}" ${j.st==='cek'?'role="button" tabindex="0" style="cursor:pointer;border-color:var(--cam)"':''}>
+    <img src="${esc(j.url)}" alt=""><div class="t"><b>${esc(j.it?j.it.desc:j.st==='baca'?'Mengenali item…':'Item belum dikenali')}</b>${esc(lbl[j.st])}${j.st==='baca'&&j.t0?` <span class="tmr" data-t0="${j.t0}"></span>`:''}${j.why?' · '+esc(j.why):''}</div>
+    ${j.v==='S'?'<span class="chip s">Sesuai</span>':j.v==='T'?'<span class="chip t">Tidak sesuai</span>':j.st==='cek'?'<span class="chip w">Cek</span>':''}</div>`).join('');
+}
+
+setInterval(()=>{for(const el of document.querySelectorAll('.tmr'))el.textContent='('+Math.round((Date.now()-el.dataset.t0)/1000)+' dtk)'},1000);
+
+/* ---------- sheets ---------- */
+function openReview(j){
+  const box=$('sheetBox');const pool=j.role==='TL'?(S.items[S.date]||[]):weekItems();
+  const ps=(j.o?.harga||[]).map(rp).join(', ');
+  const draw=()=>{const it=j.it;
+    box.innerHTML=`<img class="ph" src="${esc(j.url)}" alt="Foto price tag">
+    <div class="cmp"><div><span>Harga sistem (baru)</span><b>${esc(it?rp(it.nw):'–')}</b><span>${esc(it?'lama '+rp(it.old)+' · '+it.uom:'')}</span></div>
+    <div><span>Angka terbaca di label</span><b style="font-size:20px">${esc(ps||'Tidak terbaca')}</b></div></div>
+    <p style="margin:6px 0"><b>${esc(it?it.desc:'Item belum dikenali')}</b><br><span class="note">${esc(it?it.code+' · '+it.cat+(j.how?' · dikenali dari '+j.how:''):'Cari item di bawah')}</span></p>
+    ${j.why?`<p><span class="chip w">${esc(j.why)}</span></p>`:''}
+    <input type="search" id="pkQ" placeholder="${it?'Ganti item: ':''}cari item code / nama"><div class="pick" id="pkL"></div>
+    <label class="note" style="display:block;margin-top:10px">Catatan<textarea id="rvN"></textarea></label>
+    <div class="row" style="margin-top:10px"><button class="btn okb" id="rvS" ${it?'':'disabled'}>Sesuai</button><button class="btn badb" id="rvT" ${it?'':'disabled'}>Tidak sesuai</button><button class="btn" id="rvX">Buang foto</button><button class="btn" id="rvC">Tutup</button></div>`;
+    $('pkQ').oninput=e=>{const q=e.target.value.trim().toLowerCase();$('pkL').innerHTML=q.length<2?'':pool.filter(i=>i.code.includes(q)||i.desc.toLowerCase().includes(q)).slice(0,20).map(i=>`<button data-k="${esc(i.key)}">${esc(i.code)} · ${esc(i.desc)} · ${esc(rp(i.nw))}</button>`).join('')};
+    $('pkL').onclick=e=>{const b=e.target.closest('button');if(!b)return;j.it=pool.find(i=>i.key===b.dataset.k);j.how='dipilih';const vd=verdict(j.it,j.o);j.why=vd.why;draw()};
+    $('rvS').onclick=()=>{close();saveJob(j,'S',$('rvN').value)};
+    $('rvT').onclick=()=>{close();saveJob(j,'T',$('rvN').value||j.why)};
+    $('rvX').onclick=()=>{if(j.photoId)api('discardPhoto',auth,j.photoId).catch(()=>{});S.jobs=S.jobs.filter(x=>x!==j);URL.revokeObjectURL(j.url);close();renderQueue()};
+    $('rvC').onclick=close;};
+  const close=()=>{$('sheet').hidden=true};
+  draw();$('sheet').hidden=false;
+}
+function openItem(it){
+  const r=S.checks[S.role]?.[it.key];const box=$('sheetBox');const nsBy=noStock(it);
+  box.innerHTML=`<p style="margin:0"><b>${esc(it.desc)}</b><br><span class="note">${esc(it.code)} · ${esc(it.cat)} · ${esc(it.uom)} · tarikan ${esc(fmtD(it.date))}</span></p>
+   <div class="cmp"><div><span>Harga baru</span><b>${esc(rp(it.nw))}</b></div><div><span>Harga lama</span><b>${esc(rp(it.old))}</b></div></div>
+   ${nsBy&&(!r||r.r==='N')?`<p><span class="chip w">Tidak ada stok</span> <span class="note">ditandai ${esc(ROLES[nsBy])} · ${esc(S.checks[nsBy][it.key].by)} · ${esc(fmtT(S.checks[nsBy][it.key].t))} · tidak perlu difoto</span></p>`:''}
+   ${r&&r.r!=='N'?`<p>${r.r==='S'?'<span class="chip s">Sesuai</span>':'<span class="chip t">Tidak sesuai</span>'} <span class="note">${esc(fmtT(r.t))} · ${esc(r.by)}${r.n?' · '+esc(r.n):''}</span></p>${r.ph?'<div id="phBox"><button class="btn" id="phLoad">Lihat foto</button></div>':''}`:''}
+   <div class="row" style="margin-top:12px"><label class="btn cam" style="flex:1">${r&&r.r!=='N'?'Foto ulang':'Foto price tag item ini'}<input id="itCam" type="file" accept="image/*" capture="environment" hidden></label><button class="btn" id="itC">Tutup</button></div>
+   <div class="row" style="margin-top:8px">${r&&r.r==='N'?'<button class="btn" id="itNx">Batalkan tanda tidak ada stok</button>':'<button class="btn" id="itN">Tidak ada stok hari ini (tanpa foto)</button>'}<button class="btn okb" id="itS">Tandai sesuai</button><button class="btn badb" id="itT">Tandai tidak sesuai</button></div>`;
+  $('itCam').onchange=e=>{if(e.target.files.length){$('sheet').hidden=true;addPhotos([...e.target.files],it)}};
+  $('itC').onclick=()=>{$('sheet').hidden=true};
+  if($('phLoad'))$('phLoad').onclick=()=>showPhoto(r.ph,$('phBox'));
+  const mark=async(v,n,msg)=>{if(!await need(S.role))return;$('sheet').hidden=true;try{const rec=await api('saveCheck',auth,{date:it.date,code:it.code,r:v,prices:[],note:n,photoId:''});
+    if(v==='X')delete S.checks[rec.role][it.key];else S.checks[rec.role][it.key]=rec;toast(msg);render()}catch(e){toast(e)}};
+  if($('itN'))$('itN').onclick=()=>mark('N','Tidak ada stok','Ditandai tidak ada stok');
+  if($('itNx'))$('itNx').onclick=()=>mark('X','','Tanda tidak ada stok dibatalkan');
+  $('itS').onclick=()=>mark('S','manual tanpa foto','Tersimpan');$('itT').onclick=()=>mark('T','manual tanpa foto','Tersimpan');
+  $('sheet').hidden=false;
+}
+async function showPhoto(id,el){el.innerHTML='<p class="note">Memuat foto…</p>';try{const d=await api('getPhoto',auth,id);el.innerHTML=`<img class="ph" src="${esc(d)}" alt="Foto price tag">`}catch(e){el.innerHTML='<p class="note">'+esc(e)+'</p>'}}
+
+/* ---------- rekap ---------- */
+function kpi(lbl,val,sub){return `<div class="kpi"><span>${esc(lbl)}</span><b>${esc(val)}</b>${sub?`<i>${esc(sub)}</i>`:''}</div>`}
+const pc=(a,b)=>b?Math.round(a/b*100)+'%':'–';
+function renderRekap(){
+  if(!S.date){$('rkTitle').textContent='Belum ada data';return}
+  const all=S.items[S.date]||[];const w=weekStart(S.date);const tl=all.map(i=>S.checks.TL[i.key]).filter(Boolean);
+  $('rkTitle').textContent='TL Commercial · tarikan '+fmtD(S.date);
+  const late=all.filter(i=>isLate(S.checks.TL[i.key],i.date)).length;const tlN=all.filter(i=>noStock(i)).length;const tlF=tl.filter(r=>r.r!=='N').length;
+  $('rkTL').innerHTML=kpi('Difoto',tlF+' / '+(all.length-tlN),pc(tlF,all.length-tlN)+' dari item yang ada stok')+kpi('Sesuai',tl.filter(r=>r.r==='S').length)+kpi('Tidak sesuai',tl.filter(r=>r.r==='T').length,tl.filter(r=>r.lama).length+' masih harga lama')+kpi('Tidak ada stok',tlN,'tidak perlu foto')+kpi('Lewat jam buka',late,'batas '+S.set.jam)+kpi('Belum dikerjakan',all.filter(i=>statusOf(i,'TL')==='todo').length);
+  const ms=S.samples['MOD_'+S.date];const mk=ms?.keys||[];const md=mk.filter(k=>S.checks.MOD[k]);
+  const catsAll=new Set(all.map(i=>i.cat));const catsM=new Set(all.filter(i=>S.checks.MOD[i.key]).map(i=>i.cat));
+  $('rkMOD').innerHTML=ms?kpi('Diperiksa',md.length+' / '+mk.length,pc(md.length,mk.length))+kpi('Kategori tersampling',catsM.size+' / '+catsAll.size)+kpi('Tidak sesuai',md.filter(k=>S.checks.MOD[k].r==='T').length):`<div class="empty">Daftar sampling MOD belum dibuat.</div>`;
+  const ss=S.samples['SM_'+w];const wk=weekItems();const sk=ss?.keys||[];const sd=sk.filter(k=>S.checks.SM[k]);const tgt=Math.ceil(wk.length*S.set.sm/100);
+  $('rkSMt').textContent='Sampling SM · minggu '+fmtD(w);
+  $('rkSM').innerHTML=kpi('Item PHJ minggu ini',wk.length)+kpi('Sudah dicek SM',sd.length,pc(sd.length,wk.length)+' dari item PHJ')+kpi('Target '+S.set.sm+'%',tgt,sd.length>=tgt&&wk.length?'Tercapai':'Belum tercapai')+kpi('Tidak sesuai',sd.filter(k=>S.checks.SM[k].r==='T').length);
+  const cats=[...catsAll].sort();
+  $('rkCat').innerHTML='<thead><tr><th>Kategori</th><th>Item</th><th>Tdk ada stok</th><th>TL foto</th><th>%</th><th>TL tdk sesuai</th><th>MOD cek</th><th>SM cek (mgg)</th></tr></thead><tbody>'+cats.map(c=>{const its=all.filter(i=>i.cat===c);const t=its.filter(i=>S.checks.TL[i.key]&&S.checks.TL[i.key].r!=='N');const nn=its.filter(i=>noStock(i)).length;
+    return `<tr><td>${esc(c)}</td><td>${its.length}</td><td>${nn}</td><td>${t.length}</td><td>${pc(t.length,its.length-nn)}</td><td>${t.filter(i=>S.checks.TL[i.key].r==='T').length}</td><td>${its.filter(i=>S.checks.MOD[i.key]&&S.checks.MOD[i.key].r!=='N').length}</td><td>${wk.filter(i=>i.cat===c&&S.checks.SM[i.key]).length}</td></tr>`}).join('')+'</tbody>';
+  const finds=[];for(const role of ['TL','MOD','SM'])for(const it of (role==='SM'?wk:all)){const r=S.checks[role][it.key];if(r&&r.r==='T')finds.push({role,it,r})}
+  $('rkFind').innerHTML=finds.length?finds.map((f,k)=>`<div class="find"><div style="flex:1"><b>${esc(f.it.desc)}</b><br>
+   <span class="note">${esc(f.it.code)} · sistem ${esc(rp(f.it.nw))}${f.r.p?.length?' · label '+esc(f.r.p.map(rp).join(' / ')):''}</span><br>
+   <span class="chip t">${esc(ROLES[f.role])}</span> <span class="note">${esc(fmtT(f.r.t))} · ${esc(f.r.by)}${f.r.n?' · '+esc(f.r.n):''}</span>
+   ${f.r.ph?`<div id="fp${k}"><button class="btn" data-ph="${esc(f.r.ph)}" data-k="${k}" style="min-height:36px;margin-top:6px">Lihat foto</button></div>`:''}</div></div>`).join(''):'<div class="empty">Tidak ada temuan.</div>';
+}
+$('rkFind').onclick=async e=>{const b=e.target.closest('button[data-ph]');if(!b)return;if(!await need(auth?.role||S.role))return;showPhoto(b.dataset.ph,$('fp'+b.dataset.k))};
+function csvRows(){
+  const all=S.items[S.date]||[];const L=[['Tanggal Tarikan','Item Code','Kategori','Deskripsi','Harga Baru','TL Hasil','TL Harga di Label','TL Waktu Foto','TL Lewat Jam Buka','MOD Hasil','SM Hasil','Catatan']];
+  const h=r=>r?(r.r==='S'?'OK':r.r==='N'?'Tidak ada stok':'Tidak Sesuai'):'';
+  for(const i of all){const t=S.checks.TL[i.key],m=S.checks.MOD[i.key],s=S.checks.SM[i.key];
+    L.push([fmtD(i.date),"'"+i.code,i.cat,i.desc,i.nw,t?(t.r==='N'?'Tidak Ada Display (tidak ada stok)':'Sudah dipasang - '+h(t)):noStock(i)?'Tidak Ada Display (tidak ada stok)':'Belum difoto',(t?.p||[]).join(' / '),t?fmtT(t.t):'',t&&t.r!=='N'?(isLate(t,i.date)?'YA':'TIDAK'):'',h(m),h(s),[t?.n,m?.n,s?.n].filter(Boolean).join(' | ')])}
+  return L.map(r=>r.map(v=>{v=String(v??'');return /[;"\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(';')).join('\r\n');
+}
+$('copyBtn').onclick=async()=>{try{await navigator.clipboard.writeText(csvRows());toast('Disalin. Tempel ke Excel lalu Data > Text to Columns (;)')}catch{toast('Gagal menyalin')}};
+$('pdfBtn').onclick=async()=>{
+  if(!S.date)return;if(!await need(auth?.role||S.role))return;
+  const btn=$('pdfBtn');btn.disabled=true;btn.textContent='Menyiapkan PDF… (bisa 20-60 detik)';
+  try{const r=await api('getReport',auth,S.date);
+    const bin=atob(r.b64);const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+    const url=URL.createObjectURL(new Blob([u],{type:'application/pdf'}));
+    const a=document.createElement('a');a.href=url;a.download=r.name;document.body.appendChild(a);a.click();a.remove();
+    $('pdfNote').innerHTML=`PDF siap. Jika tidak terunduh otomatis, <a href="${url}" download="${esc(r.name)}" target="_blank">ketuk di sini</a>. Salinan juga tersimpan di Google Drive toko.`;
+  }catch(e){toast('Gagal membuat PDF: '+e)}
+  finally{btn.disabled=false;btn.textContent='Cetak laporan PDF'}
+};
+
+/* ---------- data tab ---------- */
+function renderData(){
+  $('dateTbl').innerHTML='<thead><tr><th>Tarikan</th><th>Item</th><th>Kategori</th><th>Diupload</th><th>Arsip Drive</th></tr></thead><tbody>'+(S.dates.length?S.dates.map(d=>`<tr><td>${esc(fmtD(d.date))}</td><td>${d.count}</td><td>${(d.cats||[]).length}</td><td>${esc(fmtT(d.at))} ${esc(d.by||'')}</td><td>${d.archived?'Diarsip '+esc(fmtT(d.archived)):d.date<S.today?'<span class="chip w">Menunggu 06:00</span>':'H+1'}</td></tr>`).join(''):'<tr><td colspan="5">Belum ada.</td></tr>')+'</tbody>';
+  $('sJam').value=S.set.jam;$('sMod').value=S.set.mod;$('sSm').value=S.set.sm;
+  $('arcRow').classList.toggle('hide',auth?.role!=='SM');
+}
+let parsed=null;
+$('csvIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';
+  const p=parsePHJ(await f.text());parsed=p;
+  if(!p.rows.length||!p.period){$('csvPrev').innerHTML='<p class="note" style="color:var(--bad)">File tidak dikenali: tidak ada baris Period atau baris data.</p>';parsed=null;return}
+  const exists=dmeta(p.period);const cats=[...new Set(p.rows.map(r=>r[2]))];
+  $('csvPrev').innerHTML=`<div class="cards" style="margin-top:12px">${kpi('Tanggal tarikan',fmtD(p.period))}${kpi('Item',p.rows.length)}${kpi('Kategori',cats.length)}</div>
+   ${exists?'<p class="note" style="color:var(--warn)">Tarikan tanggal ini sudah ada. Menyimpan akan mengganti daftar item; hasil foto yang sudah ada tetap disimpan.</p>':''}
+   <div class="row" style="margin-top:10px"><button class="btn pri" id="saveCsv">${exists?'Ganti data tarikan':'Simpan tarikan'}</button><button class="btn" id="cancelCsv">Batal</button></div>`;
+  $('cancelCsv').onclick=()=>{parsed=null;$('csvPrev').innerHTML=''};
+  $('saveCsv').onclick=async()=>{
+    if(!(auth&&['TL','SM'].includes(auth.role))&&!await need('TL'))return;
+    const btn=$('saveCsv');btn.disabled=true;btn.textContent='Menyimpan…';
+    try{const r=await api('uploadTarikan',auth,parsed);toast('Tarikan '+fmtD(r.date)+' tersimpan ('+r.count+' item)');parsed=null;$('csvPrev').innerHTML='';
+      S.date=r.date;ls.set('phj-date',S.date);await loadBoot();await loadDay()}
+    catch(e){btn.disabled=false;btn.textContent='Coba lagi';toast(e)}};
+};
+$('saveSet').onclick=async()=>{if(!await need('SM'))return;
+  try{S.set=await api('saveSettings',auth,{jam:$('sJam').value,mod:$('sMod').value,sm:$('sSm').value});$('setNote').textContent='Tersimpan.';render()}catch(e){$('setNote').textContent=e}};
+$('arcBtn').onclick=async()=>{const b=$('arcBtn');b.disabled=true;b.textContent='Mengarsipkan…';
+  try{const r=await api('archiveNow',auth);toast(r.archived+' tarikan diarsip');await loadBoot();render()}catch(e){toast(e)}finally{b.disabled=false;b.textContent='Arsipkan sekarang'}};
+
+/* ---------- events ---------- */
+document.querySelectorAll('#roles button').forEach(b=>b.onclick=async()=>{const role=b.dataset.role;if(auth?.role!==role&&!await need(role))return;S.role=role;ls.set('phj-role',role);S.shown=60;$('fSt').value='todo';fillCats();render()});
+document.querySelectorAll('nav.tabs button').forEach(b=>b.onclick=()=>{S.view=b.dataset.v;document.querySelectorAll('nav.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));
+  for(const v of ['foto','rekap','data'])$('v-'+v).hidden=v!==S.view;render()});
+$('dateSel').onchange=e=>{S.date=e.target.value;ls.set('phj-date',S.date);S.shown=60;loadDay()};
+$('logout').onclick=()=>{auth=null;ls.del('phj-auth');need(S.role)};
+$('camIn').onchange=e=>{addPhotos([...e.target.files]);e.target.value=''};
+$('galIn').onchange=e=>{addPhotos([...e.target.files]);e.target.value=''};
+for(const id of ['q','fSt','fCat','fMB'])$(id).addEventListener('input',()=>{S.shown=60;if(id==='fCat')fillMB();renderFoto()});
+function netState(){let b=$('netBar');if(navigator.onLine){if(b)b.remove();return}if(!b){b=document.createElement('div');b.id='netBar';b.textContent='Tidak ada koneksi internet. Foto akan diproses setelah koneksi kembali.';document.body.prepend(b)}}
+window.addEventListener('online',()=>{netState();pump();refresh()});window.addEventListener('offline',netState);
+$('more').onclick=()=>{S.shown+=60;renderFoto()};
+$('list').onclick=e=>{const li=e.target.closest('.it');if(!li)return;const it=scopeItems().find(i=>i.key===li.dataset.k);if(it)openItem(it)};
+$('list').onkeydown=e=>{if(e.key==='Enter')$('list').onclick(e)};
+$('queue').onclick=e=>{const d=e.target.closest('.job');if(!d)return;const j=S.jobs.find(x=>x.id===d.dataset.j);if(j&&j.st==='cek')openReview(j)};
+$('sheet').onclick=e=>{if(e.target===$('sheet'))$('sheet').hidden=true};
+
+/* ---------- tampilan HP / lebar ---------- */
+function isPhone(){const sw=Math.min(screen.width,screen.height);return (matchMedia('(pointer:coarse)').matches||/Android|iPhone|iPod|Mobile/i.test(navigator.userAgent))&&sw<760}
+function applyView(){
+  const b=document.body;b.style.zoom='';
+  if(isPhone()){
+    b.classList.remove('wide','narrow');$('viewSel').classList.add('hide');
+    const sw=Math.min(screen.width,screen.height);
+    if(window.innerWidth>sw*1.25)b.style.zoom=(window.innerWidth/sw).toFixed(3);
+    return;
+  }
+  $('viewSel').classList.remove('hide');
+  const v=ls.get('phj-view')||'auto';$('viewSel').value=v;
+  const wide=v==='wide'||(v==='auto'&&window.innerWidth>=1100);
+  b.classList.toggle('wide',wide);b.classList.toggle('narrow',v==='hp');
+}
+$('viewSel').onchange=e=>{ls.set('phj-view',e.target.value);applyView()};
+window.addEventListener('resize',()=>{clearTimeout(applyView._t);applyView._t=setTimeout(applyView,200)});
+applyView();
+
+/* ---------- boot ---------- */
+render();
+(async()=>{
+  try{await loadBoot();await loadDay()}catch(e){$('taskTitle').textContent='Gagal memuat: '+e;const rb=document.createElement('button');rb.className='btn pri';rb.textContent='Coba lagi';rb.addEventListener('click',()=>location.reload());$('bigNum').replaceChildren(rb)}
+  if(!auth)need(S.role);
+})();
+}
+</script>
+</body>
+</html>
