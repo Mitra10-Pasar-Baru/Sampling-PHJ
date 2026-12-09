@@ -151,7 +151,7 @@ body.narrow .wrap{max-width:480px}
     <label class="btn">Pilih dari galeri<input id="galIn" type="file" accept="image/*" multiple hidden></label>
   </div>
   <label class="chk"><input type="checkbox" id="autoSave" checked> Simpan otomatis jika harga di foto sama dengan harga sistem</label>
-  <p class="note">Foto dibaca otomatis (OCR Google Drive): item dikenali dari item code/barcode di label, lalu harganya dicocokkan dengan harga sistem. Yang tidak yakin masuk antrean "Perlu dicek".</p>
+  <p class="note">Foto dibaca otomatis (OCR Google Drive): item dikenali dari item code/barcode di label, lalu harganya dicocokkan dengan harga sistem. Foto yang hasilnya belum pasti masuk antrean "Perlu dicek".</p>
   <div class="queue" id="queue"></div>
   <div class="filters">
     <input type="search" id="q" placeholder="Cari item code / nama barang / brand">
@@ -222,7 +222,7 @@ const call=(fn,...a)=>new Promise((res,rej)=>{let done=false;const ctl=window.Ab
   }});
 const SLOW_MSG=VIA_FETCH?'Server tidak merespons. Periksa koneksi internet, lalu ketuk Coba lagi.':'Server tidak merespons. Jika browser ini login ke lebih dari satu akun Google, buka link di Tab Samaran (Incognito) atau browser yang tidak login Google, lalu coba lagi.';
 const TRANSIENT=/network|timed? ?out|timeout|unavailable|lock|try again|coba lagi|too many|invoked too many|internal|failed to fetch|server error|error 5\d\d|NetworkError/i;
-async function api(fn,...a){for(let k=0;;k++){try{return await call(fn,...a)}catch(e){if(e==='SERVER_DIAM'){if(k<1&&fn!=='readTag'){continue}throw SLOW_MSG}if(k<2&&TRANSIENT.test(String(e))){await new Promise(r=>setTimeout(r,1500*(k+1)));continue}if(/permission|izin|403|authoriz/i.test(String(e)))throw String(e)+' — '+SLOW_MSG;throw e}}}
+async function api(fn,...a){for(let k=0;;k++){try{return await call(fn,...a)}catch(e){if(e==='SERVER_DIAM'){if(k<1&&fn!=='readTag'){continue}throw SLOW_MSG}if(k<2&&TRANSIENT.test(String(e))){await new Promise(r=>setTimeout(r,1500*(k+1)));continue}if(/permission|izin|403|authoriz/i.test(String(e)))throw String(e)+'. '+SLOW_MSG;throw e}}}
 let auth=null;try{auth=JSON.parse(ls.get('phj-auth')||'null')}catch{}
 const S={role:auth?.role||'TL',date:null,dates:[],items:{},checks:{TL:{},MOD:{},SM:{}},samples:{},set:{jam:'08:00',mod:10,sm:50},
   view:'foto',shown:60,jobs:[],running:0,week:null,loading:false};
@@ -412,9 +412,18 @@ async function scanBarcode(file,pool){
 async function runJob(j){
   j.st='baca';j.t0=Date.now();renderQueue();
   const pool0=j.preset?[j.preset]:(j.role==='TL'?(S.items[S.date]||[]):weekItems());
-  if(!j.preset){const hit=await scanBarcode(j.file,pool0);if(hit){j.it=hit;j.how='barcode';renderQueue()}}
-  try{j.data=await shrink(j.file);const r=await api('readTag',auth,j.data);j.photoId=r.photoId;j.o=parseOCR(r.text);if(r.ocrError)j.why='OCR gagal, cek manual'}
+  const [hit,data]=await Promise.all([j.preset?null:scanBarcode(j.file,pool0),shrink(j.file)]);
+  if(hit){j.it=hit;j.how='barcode';renderQueue()}
+  j.data=data;
+  const src=j.preset?[j.preset]:(j.it?[j.it]:pool0);
+  const hint=$('autoSave').checked&&src.length?{auto:true,preset:!!j.preset,items:src.slice(0,4000).map(i=>[i.date,i.code,i.bc||'',i.nw])}:null;
+  let r;
+  try{r=await api('readTag',auth,j.data,hint);j.photoId=r.photoId;j.o=parseOCR(r.text);if(r.ocrError)j.why='OCR gagal, cek manual'}
   catch(e){j.st='cek';j.why=String(e);renderQueue();return}
+  if(r.saved){const rec=r.saved;j.it=pool0.find(i=>i.date===rec.date&&strip(i.code)===strip(rec.code))||j.it;j.how=j.how||'kode';j.v='S';
+    S.checks[rec.role][rec.date+'|'+rec.code]=rec;j.st='ok';toast('Sesuai tersimpan: '+((j.it&&j.it.desc)||rec.code).slice(0,40));
+    setTimeout(()=>{S.jobs=S.jobs.filter(x=>x!==j);URL.revokeObjectURL(j.url);renderQueue()},4000);
+    if(S.view==='foto')renderFoto();else renderQueue();return}
   const pool=j.preset?[j.preset]:(j.role==='TL'?(S.items[S.date]||[]):weekItems());
   if(!j.it||j.preset){const m=j.preset?{it:j.preset,how:'dipilih'}:matchItem(j.o,pool);j.it=m.it;j.how=m.how}
   if(j.it){const vd=verdict(j.it,j.o);j.v=vd.v;j.why=j.why||vd.why}else j.why=j.why||'Item belum dikenali, pilih manual';
@@ -483,7 +492,7 @@ async function showPhoto(id,el){el.innerHTML='<p class="note">Memuat foto…</p>
 
 /* ---------- rekap ---------- */
 function kpi(lbl,val,sub){return `<div class="kpi"><span>${esc(lbl)}</span><b>${esc(val)}</b>${sub?`<i>${esc(sub)}</i>`:''}</div>`}
-const pc=(a,b)=>b?Math.round(a/b*100)+'%':'–';
+const pc=(a,b)=>b?Math.floor(a/b*100)+'%':'–';
 function renderRekap(){
   if(!S.date){$('rkTitle').textContent='Belum ada data';return}
   const all=S.items[S.date]||[];const w=weekStart(S.date);const tl=all.map(i=>S.checks.TL[i.key]).filter(Boolean);
@@ -497,8 +506,8 @@ function renderRekap(){
   $('rkSMt').textContent='Sampling SM · minggu '+fmtD(w);
   $('rkSM').innerHTML=kpi('Item PHJ minggu ini',wk.length)+kpi('Sudah dicek SM',sd.length,pc(sd.length,wk.length)+' dari item PHJ')+kpi('Target '+S.set.sm+'%',tgt,sd.length>=tgt&&wk.length?'Tercapai':'Belum tercapai')+kpi('Tidak sesuai',sd.filter(k=>S.checks.SM[k].r==='T').length);
   const cats=[...catsAll].sort();
-  $('rkCat').innerHTML='<thead><tr><th>Kategori</th><th>Item</th><th>Tdk ada stok</th><th>TL foto</th><th>%</th><th>TL tdk sesuai</th><th>MOD cek</th><th>SM cek (mgg)</th></tr></thead><tbody>'+cats.map(c=>{const its=all.filter(i=>i.cat===c);const t=its.filter(i=>S.checks.TL[i.key]&&S.checks.TL[i.key].r!=='N');const nn=its.filter(i=>noStock(i)).length;
-    return `<tr><td>${esc(c)}</td><td>${its.length}</td><td>${nn}</td><td>${t.length}</td><td>${pc(t.length,its.length-nn)}</td><td>${t.filter(i=>S.checks.TL[i.key].r==='T').length}</td><td>${its.filter(i=>S.checks.MOD[i.key]&&S.checks.MOD[i.key].r!=='N').length}</td><td>${wk.filter(i=>i.cat===c&&S.checks.SM[i.key]).length}</td></tr>`}).join('')+'</tbody>';
+  $('rkCat').innerHTML='<thead><tr><th>Kategori</th><th>Item</th><th>Tdk ada stok</th><th>TL foto</th><th>% selesai</th><th>TL tdk sesuai</th><th>MOD cek</th><th>SM cek (mgg)</th></tr></thead><tbody>'+cats.map(c=>{const its=all.filter(i=>i.cat===c);const t=its.filter(i=>S.checks.TL[i.key]&&S.checks.TL[i.key].r!=='N');const nn=its.filter(i=>noStock(i)).length;
+    return `<tr><td>${esc(c)}</td><td>${its.length}</td><td>${nn}</td><td>${t.length}</td><td>${pc(t.length+nn,its.length)}</td><td>${t.filter(i=>S.checks.TL[i.key].r==='T').length}</td><td>${its.filter(i=>S.checks.MOD[i.key]&&S.checks.MOD[i.key].r!=='N').length}</td><td>${wk.filter(i=>i.cat===c&&S.checks.SM[i.key]).length}</td></tr>`}).join('')+'</tbody>';
   const finds=[];for(const role of ['TL','MOD','SM'])for(const it of (role==='SM'?wk:all)){const r=S.checks[role][it.key];if(r&&r.r==='T')finds.push({role,it,r})}
   $('rkFind').innerHTML=finds.length?finds.map((f,k)=>`<div class="find"><div style="flex:1"><b>${esc(f.it.desc)}</b><br>
    <span class="note">${esc(f.it.code)} · sistem ${esc(rp(f.it.nw))}${f.r.p?.length?' · label '+esc(f.r.p.map(rp).join(' / ')):''}</span><br>
@@ -521,7 +530,7 @@ $('pdfBtn').onclick=async()=>{
     const bin=atob(r.b64);const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
     const url=URL.createObjectURL(new Blob([u],{type:'application/pdf'}));
     const a=document.createElement('a');a.href=url;a.download=r.name;document.body.appendChild(a);a.click();a.remove();
-    $('pdfNote').innerHTML=`PDF siap. Jika tidak terunduh otomatis, <a href="${url}" download="${esc(r.name)}" target="_blank">ketuk di sini</a>. Salinan juga tersimpan di Google Drive toko.`;
+    $('pdfNote').innerHTML=`PDF siap. Jika tidak terunduh otomatis, <a href="${url}" download="${esc(r.name)}" target="_blank">buka PDF-nya</a>. Salinan juga tersimpan di Google Drive toko.`;
   }catch(e){toast('Gagal membuat PDF: '+e)}
   finally{btn.disabled=false;btn.textContent='Cetak laporan PDF'}
 };
