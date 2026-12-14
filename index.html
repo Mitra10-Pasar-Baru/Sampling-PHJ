@@ -275,25 +275,72 @@ function verdict(it,o){
 }
 
 /* ---------- data ---------- */
-async function loadBoot(){
-  const b=await api('boot');S.dates=b.dates;S.set=b.set;$('store').textContent=b.store;S.today=b.today;
+function applyBoot(b){
+  S.dates=b.dates;S.set=b.set;S.store=b.store;$('store').textContent=b.store;S.today=b.today;
   const want=ls.get('phj-date');
   if(!S.date||!dmeta(S.date))S.date=(want&&dmeta(want))?want:(S.dates[0]?.date||null);
   $('dateSel').innerHTML=S.dates.length?S.dates.map(d=>`<option value="${esc(d.date)}">${esc(fmtD(d.date))} · ${d.count} item</option>`).join(''):'<option>Belum ada tarikan</option>';
   if(S.date)$('dateSel').value=S.date;
 }
+async function loadBoot(){applyBoot(await api('boot'))}
+function applyDay(d){
+  S.week=d.week;S.items={};
+  for(const r of d.items){(S.items[r[0]]=S.items[r[0]]||[]).push({date:r[0],code:r[1],bc:r[2],cat:r[3],desc:r[4],uom:r[5],old:r[6],nw:r[7],end:r[8],mb:r[9]||'',key:r[0]+'|'+r[1]})}
+  S.checks={TL:{},MOD:{},SM:{}};for(const c of d.checks)if(S.checks[c.role])S.checks[c.role][c.date+'|'+c.code]=c;
+  S.samples=d.samples;S.ver=d.ver||null;S.since=d.now||null;$('conn').textContent='';
+}
 async function loadDay(){
   if(!S.date){render();return}
   S.loading=true;
-  try{const d=await api('getDay',S.date);S.week=d.week;S.items={};
-    for(const r of d.items){(S.items[r[0]]=S.items[r[0]]||[]).push({date:r[0],code:r[1],bc:r[2],cat:r[3],desc:r[4],uom:r[5],old:r[6],nw:r[7],end:r[8],mb:r[9]||'',key:r[0]+'|'+r[1]})}
-    S.checks={TL:{},MOD:{},SM:{}};for(const c of d.checks)if(S.checks[c.role])S.checks[c.role][c.date+'|'+c.code]=c;
-    S.samples=d.samples;$('conn').textContent='';
-  }catch(e){$('conn').textContent='Gagal memuat: '+e}
+  try{applyDay(await api('getDay',S.date));saveCache()}catch(e){$('conn').textContent='Gagal memuat: '+e}
   S.loading=false;fillCats();render();
 }
-async function refresh(){if(document.hidden||S.loading||sheetOpen()||S.running)return;try{await loadBoot();await loadDay()}catch{}}
-setInterval(refresh,45000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+/* Server versi lama belum punya init/sync: aplikasi otomatis kembali ke cara lama (boot + getDay). */
+const OLD_SERVER=/tidak dikenal|is not a function|not found/i;
+let HAS_INIT=true,HAS_SYNC=true;
+function applyInit(b){
+  S.date=b.date||null;applyBoot(b);
+  if(b.day&&S.date===b.date)applyDay(b.day);else{S.items={};S.checks={TL:{},MOD:{},SM:{}};S.samples={};S.ver=null;S.since=null}
+  saveCache();fillCats();render();
+}
+/** Muat semua dalam satu panggilan (init). */
+async function loadAll(){
+  if(HAS_INIT){
+    S.loading=true;
+    try{const b=await api('init',S.date||ls.get('phj-date')||'');applyInit(b);return}
+    catch(e){if(!OLD_SERVER.test(String(e)))throw e;HAS_INIT=false}
+    finally{S.loading=false}
+  }
+  await loadBoot();await loadDay();
+}
+/** Refresh ringan: hanya hasil cek yang berubah. Mengembalikan false kalau tidak bisa (server lama / belum ada data). */
+async function syncNow(){
+  if(!HAS_SYNC||!S.date||!S.ver||!S.since||!S.week||weekStart(S.date)!==S.week)return false;
+  const date=S.date;S.loading=true;
+  try{const r=await api('sync',date,S.ver,S.since);
+    if(date!==S.date)return true;
+    if(r.full){applyInit(r);return true}
+    for(const c of r.checks){if(!S.checks[c.role])continue;const k=c.date+'|'+c.code;if(c.r==='X')delete S.checks[c.role][k];else S.checks[c.role][k]=c}
+    S.samples=r.samples;S.ver=r.ver;S.since=r.now;$('conn').textContent='';
+    saveCache();if(r.checks.length||JSON.stringify(Object.keys(r.samples))!==S._smpKeys){S._smpKeys=JSON.stringify(Object.keys(r.samples));fillCats();render()}
+    return true;
+  }catch(e){if(OLD_SERVER.test(String(e))){HAS_SYNC=false;return false}throw e}
+  finally{S.loading=false}
+}
+async function refresh(){if(document.hidden||S.loading||sheetOpen()||S.running)return;try{if(!await syncNow())await loadAll()}catch{}}
+setInterval(refresh,60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+
+/* ---------- data terakhir disimpan di HP: aplikasi langsung tampil saat dibuka, lalu diperbarui ---------- */
+function saveCache(){clearTimeout(saveCache._t);saveCache._t=setTimeout(()=>{
+  if(!S.date||!S.dates.length)return;
+  ls.set('phj-cache',JSON.stringify({v:1,at:Date.now(),store:S.store,set:S.set,dates:S.dates,today:S.today,date:S.date,week:S.week,items:S.items,checks:S.checks,samples:S.samples,ver:S.ver,since:S.since}))},800)}
+function restoreCache(){
+  try{const c=JSON.parse(ls.get('phj-cache')||'null');if(!c||c.v!==1||Date.now()-c.at>3*86400000)return false;
+    S.date=c.date;applyBoot({store:c.store,set:c.set,dates:c.dates,today:c.today});
+    if(S.date!==c.date)return false;
+    Object.assign(S,{week:c.week,items:c.items,checks:c.checks,samples:c.samples,ver:c.ver,since:c.since});
+    fillCats();render();return true}catch{return false}
+}
 
 /* ---------- status & scope ---------- */
 function noStock(it){for(const r of ['TL','MOD','SM']){const c=S.checks[r]?.[it.key];if(c&&c.r==='N')return r}return null}
@@ -362,7 +409,7 @@ function renderSampleBox(){
 }
 async function makeSample(){
   if(!await need(S.role))return;
-  try{const r=await api('makeSample',auth,S.role,S.date);toast((r.added??r.keys.length)+' item masuk daftar sampling');await loadDay()}catch(e){toast(e)}
+  try{const r=await api('makeSample',auth,S.role,S.date);toast((r.added??r.keys.length)+' item masuk daftar sampling');await (syncNow().then(ok=>ok||loadDay()))}catch(e){toast(e)}
 }
 
 /* ---------- login ---------- */
@@ -397,7 +444,7 @@ async function shrink(file){
 async function addPhotos(files,preset){
   if(!S.date){toast('Pilih tarikan dulu');return}
   if(!await need(S.role))return;
-  for(const f of files)S.jobs.unshift({id:Math.random().toString(36).slice(2),file:f,preset:preset||null,st:'antri',url:URL.createObjectURL(f),role:S.role});
+  for(const f of files){const j={id:Math.random().toString(36).slice(2),file:f,preset:preset||null,st:'antri',url:URL.createObjectURL(f),role:S.role,date:preset?preset.date:S.date,at:Date.now()};S.jobs.unshift(j);QDB.add(j)}
   renderQueue();pump();
 }
 function pump(){if(!navigator.onLine)return;while(S.running<3){const j=S.jobs.slice().reverse().find(x=>x.st==='antri');if(!j)break;S.running++;runJob(j).finally(()=>{S.running--;pump()})}}
@@ -411,33 +458,64 @@ async function scanBarcode(file,pool){
 }
 async function runJob(j){
   j.st='baca';j.t0=Date.now();renderQueue();
-  const pool0=j.preset?[j.preset]:(j.role==='TL'?(S.items[S.date]||[]):weekItems());
+  const pool0=j.preset?[j.preset]:(j.role==='TL'?(S.items[j.date]||[]):weekItems());
   const [hit,data]=await Promise.all([j.preset?null:scanBarcode(j.file,pool0),shrink(j.file)]);
   if(hit){j.it=hit;j.how='barcode';renderQueue()}
   j.data=data;
   const src=j.preset?[j.preset]:(j.it?[j.it]:pool0);
-  const hint=$('autoSave').checked&&src.length?{auto:true,preset:!!j.preset,items:src.slice(0,4000).map(i=>[i.date,i.code,i.bc||'',i.nw])}:null;
+  // Server membaca daftar item sendiri dari cache; yang dikirim hanya tanggal (dan item kalau sudah dikenali dari barcode/dipilih).
+  const hint=$('autoSave').checked&&src.length?{auto:true,preset:!!j.preset,date:j.date,scope:j.role==='TL'?'day':'week',items:src.length===1?src.map(i=>[i.date,i.code,i.bc||'',i.nw]):undefined}:null;
   let r;
   try{r=await api('readTag',auth,j.data,hint);j.photoId=r.photoId;j.o=parseOCR(r.text);if(r.ocrError)j.why='OCR gagal, cek manual'}
-  catch(e){j.st='cek';j.why=String(e);renderQueue();return}
+  catch(e){j.st='cek';j.why=String(e);QDB.put(j);renderQueue();return}
   if(r.saved){const rec=r.saved;j.it=pool0.find(i=>i.date===rec.date&&strip(i.code)===strip(rec.code))||j.it;j.how=j.how||'kode';j.v='S';
-    S.checks[rec.role][rec.date+'|'+rec.code]=rec;j.st='ok';toast('Sesuai tersimpan: '+((j.it&&j.it.desc)||rec.code).slice(0,40));
-    setTimeout(()=>{S.jobs=S.jobs.filter(x=>x!==j);URL.revokeObjectURL(j.url);renderQueue()},4000);
+    S.checks[rec.role][rec.date+'|'+rec.code]=rec;j.st='ok';QDB.del(j.id);saveCache();toast('Sesuai tersimpan: '+((j.it&&j.it.desc)||rec.code).slice(0,40));
+    setTimeout(()=>dropJob(j),4000);
     if(S.view==='foto')renderFoto();else renderQueue();return}
-  const pool=j.preset?[j.preset]:(j.role==='TL'?(S.items[S.date]||[]):weekItems());
+  const pool=j.preset?[j.preset]:(j.role==='TL'?(S.items[j.date]||[]):weekItems());
   if(!j.it||j.preset){const m=j.preset?{it:j.preset,how:'dipilih'}:matchItem(j.o,pool);j.it=m.it;j.how=m.how}
   if(j.it){const vd=verdict(j.it,j.o);j.v=vd.v;j.why=j.why||vd.why}else j.why=j.why||'Item belum dikenali, pilih manual';
   if(j.preset&&j.o.codes.length&&!j.o.codes.some(c=>strip(c)===strip(j.preset.code))){j.v=null;j.why='Item code di label berbeda dengan item yang dipilih'}
-  if($('autoSave').checked&&j.v==='S'&&j.it&&j.how!=='nama')await saveJob(j,'S','');else j.st='cek';
+  if($('autoSave').checked&&j.v==='S'&&j.it&&j.how!=='nama')await saveJob(j,'S','');else{j.st='cek';QDB.put(j)}
   renderQueue();
 }
 async function saveJob(j,v,note){
   j.st='simpan';renderQueue();
   try{const rec=await api('saveCheck',auth,{date:j.it.date,code:j.it.code,r:v,prices:j.o?.harga||[],note:note||'',photoId:j.photoId||'',lama:j.why==='Price tag masih harga lama'});
-    S.checks[rec.role][rec.date+'|'+rec.code]=rec;j.st='ok';toast((v==='S'?'Sesuai':'Tidak sesuai')+' tersimpan: '+j.it.desc.slice(0,40));
-    setTimeout(()=>{S.jobs=S.jobs.filter(x=>x!==j);URL.revokeObjectURL(j.url);renderQueue()},4000);
-  }catch(e){j.st='cek';j.why='Gagal menyimpan: '+e}
+    S.checks[rec.role][rec.date+'|'+rec.code]=rec;j.st='ok';QDB.del(j.id);saveCache();toast((v==='S'?'Sesuai':'Tidak sesuai')+' tersimpan: '+j.it.desc.slice(0,40));
+    setTimeout(()=>dropJob(j),4000);
+  }catch(e){j.st='cek';j.why='Gagal menyimpan: '+e;QDB.put(j)}
   if(S.view==='foto')renderFoto();else renderQueue();
+}
+function dropJob(j){S.jobs=S.jobs.filter(x=>x!==j);URL.revokeObjectURL(j.url);QDB.del(j.id);renderQueue()}
+
+/* ---------- antrean foto disimpan di HP (IndexedDB): tidak hilang kalau browser ditutup / di-refresh ---------- */
+const QDB={
+  open(){if(!this.p)this.p=new Promise(res=>{try{const r=indexedDB.open('phj-antrean',1);
+    r.onupgradeneeded=()=>{r.result.createObjectStore('jobs',{keyPath:'id'});r.result.createObjectStore('files')};
+    r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch{res(null)}});return this.p},
+  async tx(stores,mode,fn){const db=await this.open();if(!db)return null;
+    return new Promise(res=>{try{const t=db.transaction(stores,mode);const out=fn(t);t.oncomplete=()=>res(out&&'result' in out?out.result:true);t.onerror=t.onabort=()=>res(null)}catch{res(null)}})},
+  meta(j){return{id:j.id,st:j.st,role:j.role,date:j.date,at:j.at,photoId:j.photoId||'',o:j.o||null,why:j.why||'',v:j.v||null,how:j.how||'',it:j.it?j.it.key:'',preset:j.preset?j.preset.key:''}},
+  add(j){return this.tx(['jobs','files'],'readwrite',t=>{t.objectStore('files').put(j.file,j.id);t.objectStore('jobs').put(this.meta(j))})},
+  put(j){return this.tx(['jobs'],'readwrite',t=>{t.objectStore('jobs').put(this.meta(j))})},
+  del(id){return this.tx(['jobs','files'],'readwrite',t=>{t.objectStore('jobs').delete(id);t.objectStore('files').delete(id)})},
+  all(){return this.tx(['jobs'],'readonly',t=>t.objectStore('jobs').getAll())},
+  file(id){return this.tx(['files'],'readonly',t=>t.objectStore('files').get(id))}
+};
+async function restoreJobs(){
+  const recs=(await QDB.all())||[];let n=0;
+  const find=k=>k?(weekItems().find(i=>i.key===k)||null):null;
+  for(const r of recs.sort((a,b)=>a.at-b.at)){
+    if(S.jobs.some(x=>x.id===r.id))continue;
+    const file=await QDB.file(r.id);if(!file){QDB.del(r.id);continue}
+    const j={id:r.id,file,url:URL.createObjectURL(file),role:r.role,date:r.date,at:r.at,preset:find(r.preset),it:find(r.it),photoId:r.photoId,o:r.o,why:r.why,v:r.v,how:r.how};
+    // Foto lama (>36 jam) mungkin sudah dibersihkan dari Drive: baca ulang dari awal.
+    if(Date.now()-r.at>36*3600000){j.photoId='';j.o=null}
+    if(j.photoId&&j.o){j.st='cek';j.why=j.why||'Dilanjutkan dari sesi sebelumnya, cek lalu simpan'}else{j.st='antri';j.photoId='';j.o=null;j.why='';j.v=null}
+    S.jobs.unshift(j);QDB.put(j);n++;
+  }
+  if(n){toast(n+' foto dari sesi sebelumnya dilanjutkan');renderQueue();pump()}
 }
 function renderQueue(){
   const lbl={antri:'Menunggu',baca:'Membaca harga di label…',simpan:'Menyimpan…',ok:'Tersimpan',cek:'Perlu dicek – ketuk'};
@@ -450,7 +528,7 @@ setInterval(()=>{for(const el of document.querySelectorAll('.tmr'))el.textConten
 
 /* ---------- sheets ---------- */
 function openReview(j){
-  const box=$('sheetBox');const pool=j.role==='TL'?(S.items[S.date]||[]):weekItems();
+  const box=$('sheetBox');const pool=j.role==='TL'?(S.items[j.date]||[]):weekItems();
   const ps=(j.o?.harga||[]).map(rp).join(', ');
   const draw=()=>{const it=j.it;
     box.innerHTML=`<img class="ph" src="${esc(j.url)}" alt="Foto price tag">
@@ -462,10 +540,10 @@ function openReview(j){
     <label class="note" style="display:block;margin-top:10px">Catatan<textarea id="rvN"></textarea></label>
     <div class="row" style="margin-top:10px"><button class="btn okb" id="rvS" ${it?'':'disabled'}>Sesuai</button><button class="btn badb" id="rvT" ${it?'':'disabled'}>Tidak sesuai</button><button class="btn" id="rvX">Buang foto</button><button class="btn" id="rvC">Tutup</button></div>`;
     $('pkQ').oninput=e=>{const q=e.target.value.trim().toLowerCase();$('pkL').innerHTML=q.length<2?'':pool.filter(i=>i.code.includes(q)||i.desc.toLowerCase().includes(q)).slice(0,20).map(i=>`<button data-k="${esc(i.key)}">${esc(i.code)} · ${esc(i.desc)} · ${esc(rp(i.nw))}</button>`).join('')};
-    $('pkL').onclick=e=>{const b=e.target.closest('button');if(!b)return;j.it=pool.find(i=>i.key===b.dataset.k);j.how='dipilih';const vd=verdict(j.it,j.o);j.why=vd.why;draw()};
+    $('pkL').onclick=e=>{const b=e.target.closest('button');if(!b)return;j.it=pool.find(i=>i.key===b.dataset.k);j.how='dipilih';const vd=verdict(j.it,j.o);j.why=vd.why;QDB.put(j);draw()};
     $('rvS').onclick=()=>{close();saveJob(j,'S',$('rvN').value)};
     $('rvT').onclick=()=>{close();saveJob(j,'T',$('rvN').value||j.why)};
-    $('rvX').onclick=()=>{if(j.photoId)api('discardPhoto',auth,j.photoId).catch(()=>{});S.jobs=S.jobs.filter(x=>x!==j);URL.revokeObjectURL(j.url);close();renderQueue()};
+    $('rvX').onclick=()=>{if(j.photoId)api('discardPhoto',auth,j.photoId).catch(()=>{});close();dropJob(j)};
     $('rvC').onclick=close;};
   const close=()=>{$('sheet').hidden=true};
   draw();$('sheet').hidden=false;
@@ -554,19 +632,21 @@ $('csvIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.va
     if(!(auth&&['TL','SM'].includes(auth.role))&&!await need('TL'))return;
     const btn=$('saveCsv');btn.disabled=true;btn.textContent='Menyimpan…';
     try{const r=await api('uploadTarikan',auth,parsed);toast('Tarikan '+fmtD(r.date)+' tersimpan ('+r.count+' item)');parsed=null;$('csvPrev').innerHTML='';
-      S.date=r.date;ls.set('phj-date',S.date);await loadBoot();await loadDay()}
+      S.date=r.date;ls.set('phj-date',S.date);await loadAll()}
     catch(e){btn.disabled=false;btn.textContent='Coba lagi';toast(e)}};
 };
 $('saveSet').onclick=async()=>{if(!await need('SM'))return;
   try{S.set=await api('saveSettings',auth,{jam:$('sJam').value,mod:$('sMod').value,sm:$('sSm').value});$('setNote').textContent='Tersimpan.';render()}catch(e){$('setNote').textContent=e}};
 $('arcBtn').onclick=async()=>{const b=$('arcBtn');b.disabled=true;b.textContent='Mengarsipkan…';
-  try{const r=await api('archiveNow',auth);toast(r.archived+' tarikan diarsip');await loadBoot();render()}catch(e){toast(e)}finally{b.disabled=false;b.textContent='Arsipkan sekarang'}};
+  try{const r=await api('archiveNow',auth);toast(r.archived+' tarikan diarsip'+(r.sisa?', '+r.sisa+' lagi dilanjutkan otomatis':''));await loadAll()}catch(e){toast(e)}finally{b.disabled=false;b.textContent='Arsipkan sekarang'}};
 
 /* ---------- events ---------- */
 document.querySelectorAll('#roles button').forEach(b=>b.onclick=async()=>{const role=b.dataset.role;if(auth?.role!==role&&!await need(role))return;S.role=role;ls.set('phj-role',role);S.shown=60;$('fSt').value='todo';fillCats();render()});
 document.querySelectorAll('nav.tabs button').forEach(b=>b.onclick=()=>{S.view=b.dataset.v;document.querySelectorAll('nav.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));
   for(const v of ['foto','rekap','data'])$('v-'+v).hidden=v!==S.view;render()});
-$('dateSel').onchange=e=>{S.date=e.target.value;ls.set('phj-date',S.date);S.shown=60;loadDay()};
+$('dateSel').onchange=e=>{S.date=e.target.value;ls.set('phj-date',S.date);S.shown=60;
+  // tanggal di minggu yang sama: data sudah ada di HP, cukup refresh ringan
+  if(S.week&&weekStart(S.date)===S.week&&S.items[S.date]){fillCats();render();syncNow().then(ok=>ok||loadDay()).catch(()=>loadDay())}else loadDay()};
 $('logout').onclick=()=>{auth=null;ls.del('phj-auth');need(S.role)};
 $('camIn').onchange=e=>{addPhotos([...e.target.files]);e.target.value=''};
 $('galIn').onchange=e=>{addPhotos([...e.target.files]);e.target.value=''};
@@ -601,9 +681,16 @@ applyView();
 /* ---------- boot ---------- */
 render();
 (async()=>{
-  try{await loadBoot();await loadDay()}catch(e){$('taskTitle').textContent='Gagal memuat: '+e;const rb=document.createElement('button');rb.className='btn pri';rb.textContent='Coba lagi';rb.addEventListener('click',()=>location.reload());$('bigNum').replaceChildren(rb)}
+  const cached=restoreCache();
+  if(cached)$('conn').textContent=navigator.onLine?'Memperbarui data…':'Offline: menampilkan data terakhir di HP.';
+  if(cached&&!navigator.onLine){restoreJobs().catch(()=>{});if(!auth)need(S.role);return}
+  try{if(!(cached&&await syncNow()))await loadAll();$('conn').textContent=''}
+  catch(e){if(cached)$('conn').textContent='Menampilkan data terakhir di HP. Gagal memperbarui: '+e;
+    else{$('taskTitle').textContent='Gagal memuat: '+e;const rb=document.createElement('button');rb.className='btn pri';rb.textContent='Coba lagi';rb.addEventListener('click',()=>location.reload());$('bigNum').replaceChildren(rb)}}
+  restoreJobs().catch(()=>{});
   if(!auth)need(S.role);
 })();
+if(VIA_FETCH&&'serviceWorker' in navigator&&window.isSecureContext)navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
 </body>

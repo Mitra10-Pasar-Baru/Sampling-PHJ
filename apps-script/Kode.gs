@@ -83,7 +83,7 @@ function doGet() {
 // Tidak bergantung pada akun Google yang login di browser, jadi bebas masalah login ganda.
 const API = { boot: boot, login: login, getDay: getDay, uploadTarikan: uploadTarikan, readTag: readTag,
   discardPhoto: discardPhoto, getPhoto: getPhoto, saveCheck: saveCheck, makeSample: makeSample,
-  saveSettings: saveSettings, getReport: getReport, archiveNow: archiveNow };
+  saveSettings: saveSettings, getReport: getReport, archiveNow: archiveNow, init: init, sync: sync };
 function doPost(e) {
   let out;
   try {
@@ -97,10 +97,13 @@ function doPost(e) {
 }
 
 // ====== HELPERS ======
+let SS_ = null; // spreadsheet dibuka sekali per eksekusi
 function ss_() {
+  if (SS_) return SS_;
   const id = PropertiesService.getScriptProperties().getProperty('DB_ID');
   if (!id) throw new Error('Program belum di-setup. Pemilik perlu menjalankan setup() sekali.');
-  return SpreadsheetApp.openById(id);
+  SS_ = SpreadsheetApp.openById(id);
+  return SS_;
 }
 function sheet_(name) { return ss_().getSheetByName(name); }
 function cell_(v, k) {
@@ -196,19 +199,77 @@ function login(auth) { checkAuth_(auth); return { ok: true }; }
 
 function getDay(date) {
   const w = weekStart_(date);
+  const wk = weekItems_(w);
+  return { items: wk.items, checks: weekChecks_(w, 0), samples: samples_(date, w), week: w, dates: wk.dates, ver: dataVer_(), now: Date.now() };
+}
+
+/** Satu panggilan saat aplikasi dibuka: daftar tarikan + data minggu tanggal terpilih (dulu boot lalu getDay). */
+function init(date) {
+  const b = boot();
+  const d = date && b.dates.some(function (x) { return x.date === date; }) ? date : (b.dates[0] ? b.dates[0].date : '');
+  b.date = d;
+  b.day = d ? getDay(d) : null;
+  b.now = Date.now();
+  return b;
+}
+
+/** Refresh berkala yang ringan: kalau data tarikan tidak berubah (ver sama), hanya hasil cek yang berubah
+ *  sejak `since` (ms) dan daftar sampling yang dikirim. Kalau berubah, kirim ulang semuanya seperti init. */
+function sync(date, ver, since) {
+  if (!date || String(ver) !== String(dataVer_())) { const b = init(date); b.full = true; return b; }
+  const w = weekStart_(date);
+  const now = Date.now();
+  return { full: false, ver: dataVer_(), now: now, checks: weekChecks_(w, Number(since) ? Number(since) - 120000 : 0, true), samples: samples_(date, w) };
+}
+
+// ====== DATA MINGGUAN (dengan cache) ======
+/** Versi data tarikan. Naik setiap tarikan diupload, diarsip, dirapikan, atau direset; dipakai sebagai kunci cache. */
+function dataVer_() { return PropertiesService.getScriptProperties().getProperty('DATA_VER') || '1'; }
+function bumpVer_() { PropertiesService.getScriptProperties().setProperty('DATA_VER', String(Date.now())); }
+
+/** Item PHJ satu minggu. Disimpan di CacheService (dipecah per 90 KB) supaya sheet Items tidak dibaca di setiap panggilan. */
+function weekItems_(w) {
+  const cache = CacheService.getScriptCache();
+  const key = 'wk_' + dataVer_() + '_' + w;
+  try {
+    const n = Number(cache.get(key + '_n') || 0);
+    if (n) {
+      const keys = []; for (let i = 0; i < n; i++) keys.push(key + '_' + i);
+      const got = cache.getAll(keys);
+      if (keys.every(function (k) { return got[k] != null; })) return JSON.parse(keys.map(function (k) { return got[k]; }).join(''));
+    }
+  } catch (e) {}
   const dates = {};
-  rows_('Tarikan').forEach(function (r) { if (weekStart_(r.date) === w) dates[r.date] = 1; });
-  const items = rows_('Items').filter(function (r) { return dates[r.date]; }).map(function (r) {
+  rows_('Tarikan').forEach(function (r) { if (r.date && weekStart_(r.date) === w) dates[r.date] = 1; });
+  const items = Object.keys(dates).length ? rows_('Items').filter(function (r) { return dates[r.date]; }).map(function (r) {
     return [r.date, r.code, r.barcode, r.cat, r.desc, r.uom, Number(r.old), Number(r.new), r.end, r.mb || ''];
-  });
-  const checks = rows_('Checks').filter(function (r) { return r.week === w && r.r !== 'X'; }).map(function (r) {
+  }) : [];
+  const out = { items: items, dates: Object.keys(dates) };
+  try {
+    const js = JSON.stringify(out), parts = {}; let n = 0;
+    for (let i = 0; i < js.length; i += 90000) parts[key + '_' + (n++)] = js.slice(i, i + 90000);
+    parts[key + '_n'] = String(n);
+    if (n <= 80) cache.putAll(parts, 21600);
+  } catch (e) {}
+  return out;
+}
+/** Hasil cek satu minggu. sinceMs > 0: hanya yang berubah sejak itu (termasuk pembatalan X, supaya HP ikut menghapus). */
+function weekChecks_(w, sinceMs, withX) {
+  return rows_('Checks').filter(function (r) {
+    if (r.week !== w) return false;
+    if (!withX && r.r === 'X') return false;
+    if (sinceMs) { const t = Date.parse(r.t); if (!(t >= sinceMs)) return false; }
+    return true;
+  }).map(function (r) {
     return { date: r.date, role: r.role, code: r.code, r: r.r, p: r.prices ? r.prices.split('/').map(Number) : [], ph: r.photoId, by: r.by, t: r.t, n: r.note, lama: r.lama === '1' };
   });
+}
+function samples_(date, w) {
   const smp = {};
   rows_('Samples').forEach(function (r) {
     if (r.id === 'MOD_' + date || r.id === 'SM_' + w) smp[r.id] = { keys: JSON.parse(r.keys || '[]'), dates: JSON.parse(r.dates || '[]'), pct: Number(r.pct), by: r.by, at: r.at };
   });
-  return { items: items, checks: checks, samples: smp, week: w, dates: Object.keys(dates) };
+  return smp;
 }
 
 function uploadTarikan(auth, data) {
@@ -219,7 +280,8 @@ function uploadTarikan(auth, data) {
     // hapus item lama tanggal ini
     const sh = sheet_('Items');
     sh.getRange(1, 1, 1, HEAD.Items.length).setValues([HEAD.Items]).setFontWeight('bold');
-    const keep = rows_('Items').filter(function (r) { return r.date !== date; });
+    const allItems = rows_('Items');
+    const keep = allItems.filter(function (r) { return r.date !== date; });
     const tar = sheet_('Tarikan');
     const old = rows_('Tarikan').filter(function (r) { return r.date === date; })[0];
     const cats = old ? JSON.parse(old.cats || '[]') : [];
@@ -227,7 +289,7 @@ function uploadTarikan(auth, data) {
       if (cats.indexOf(r[2]) < 0) cats.push(r[2]);
       return [date, String(r[0]), String(r[1]), String(r[2]), String(r[3]), String(r[4]), String(r[5]), String(r[6]), String(r[7] || ''), String(r[8] || '')];
     });
-    if (keep.length !== rows_('Items').length) {
+    if (keep.length !== allItems.length) {
       const all = keep.map(function (r) { return HEAD.Items.map(function (k) { return r[k]; }); }).concat(rows);
       sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), HEAD.Items.length).clearContent();
       if (all.length) put_(sh.getRange(2, 1, all.length, HEAD.Items.length), all);
@@ -237,6 +299,7 @@ function uploadTarikan(auth, data) {
     const rec = [date, String(rows.length), JSON.stringify(cats), String(data.site || ''), name, nowIso_(), old ? old.archived : '', old ? old.archiveUrl : ''];
     if (old) put_(tar.getRange(old._row, 1, 1, rec.length), [rec]);
     else put_(tar.getRange(tar.getLastRow() + 1, 1, 1, rec.length), [rec]);
+    bumpVer_();
     return { ok: true, date: date, count: rows.length };
   });
 }
@@ -258,10 +321,20 @@ function readTag(auth, dataUrl, hint) {
   const out = { photoId: file.getId(), text: text, ocrError: ocrError, saved: null };
   // Jalur cepat: kalau harga sistem ada di label, langsung simpan "Sesuai" di permintaan yang sama.
   try {
-    const it = !ocrError && autoMatch_(text, hint);
+    const it = !ocrError && autoMatch_(text, hintItems_(hint));
     if (it) out.saved = saveCheck(auth, { date: it[0], code: it[1], r: 'S', prices: ocrPrices_(text).slice(0, 6), note: '', photoId: file.getId() });
   } catch (e) { out.saved = null; }
   return out;
+}
+/** Aplikasi versi baru tidak lagi mengirim ribuan item di setiap foto: cukup {date, scope}. Server mengambil
+ *  daftar item dari cache mingguan. Hint lama (berisi items) tetap diterima. */
+function hintItems_(hint) {
+  if (!hint || !hint.auto) return hint;
+  if (Array.isArray(hint.items) && hint.items.length) return hint;
+  if (!hint.date || !/^\d{4}-\d{2}-\d{2}$/.test(hint.date)) return null;
+  const all = weekItems_(weekStart_(hint.date)).items;
+  const items = all.filter(function (r) { return hint.scope === 'week' || r[0] === hint.date; }).map(function (r) { return [r[0], r[1], r[2] || '', r[7]]; });
+  return { auto: true, preset: false, items: items };
 }
 /** Sama dengan parseOCR di aplikasi: kode item 10 digit, barcode 13 digit, dan angka harga. */
 function ocrCodes_(t, n) { const out = []; const re = new RegExp('(^|\\D)(\\d{' + n + '})(?!\\d)', 'g'); let m; while ((m = re.exec(t))) out.push(m[2]); return out; }
@@ -343,12 +416,13 @@ function saveCheck(auth, o) {
 
 function makeSample(auth, role, date) {
   const name = checkAuth_(auth, role === 'MOD' ? ['MOD', 'SM'] : ['SM']);
+  // Data minggu dibaca DI LUAR lock supaya simpan foto dari HP lain tidak ikut menunggu.
+  const s = settings_();
+  const w = weekStart_(date);
+  const id = role === 'MOD' ? 'MOD_' + date : 'SM_' + w;
+  const pct = Number(role === 'MOD' ? (s.mod || 10) : (s.sm || 50));
+  const day = getDay(date);
   return withLock_(function () {
-    const s = settings_();
-    const w = weekStart_(date);
-    const id = role === 'MOD' ? 'MOD_' + date : 'SM_' + w;
-    const pct = Number(role === 'MOD' ? (s.mod || 10) : (s.sm || 50));
-    const day = getDay(date);
     const ns = {};
     day.checks.forEach(function (c) { if (c.r === 'N') ns[c.date + '|' + c.code] = 1; });
     const sh = sheet_('Samples');
@@ -398,16 +472,29 @@ function archiveNow(auth) {
 
 // ====== ARSIP H+1 (trigger harian jam 06:00) ======
 function dailyArchive() {
+  const t0 = Date.now();
+  const BUDGET = 4.5 * 60000; // batas Apps Script 6 menit; sisakan waktu untuk merapikan
   const today = today_();
   const tar = sheet_('Tarikan');
-  let n = 0;
+  let n = 0, sisa = 0;
   rows_('Tarikan').forEach(function (r) {
     if (r.date < today && !r.archived) {
+      if (Date.now() - t0 > BUDGET) { sisa++; return; }
       const res = makeReport_(r.date);
       tar.getRange(r._row, 7, 1, 2).setValues([[nowIso_(), res.folder.getUrl()]]);
       n++;
     }
   });
+  if (sisa) {
+    // Lanjutkan sisanya 2 menit lagi di eksekusi baru, supaya tidak terpotong batas 6 menit.
+    try {
+      if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'lanjutArsip'; }))
+        ScriptApp.newTrigger('lanjutArsip').timeBased().after(2 * 60000).create();
+    } catch (e) {}
+    if (n) bumpVer_();
+    return { archived: n, sisa: sisa };
+  }
+  if (n) bumpVer_(); // status arsip di daftar tarikan ikut diperbarui di HP
   prune_();
   try {
     const inbox = folder_(rootFolder_(), '_masuk');
@@ -415,17 +502,34 @@ function dailyArchive() {
     const it = inbox.getFiles();
     while (it.hasNext()) { const f = it.next(); if (f.getDateCreated() < old) f.setTrashed(true); }
   } catch (e) {}
-  return { archived: n };
+  return { archived: n, sisa: 0 };
+}
+/** Dipanggil otomatis oleh dailyArchive kalau masih ada laporan yang belum sempat dibuat. */
+function lanjutArsip() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'lanjutArsip') ScriptApp.deleteTrigger(t); });
+  dailyArchive();
 }
 
-// ====== RESET MINGGUAN (setiap Senin 06:00 WIB) ======
+/** Jalankan SEKALI dari editor setelah memasang versi ini: jadwal arsip harian 04:00 dan reset Senin 05:00 WIB,
+ *  supaya tidak bertabrakan dengan rekap email jam 06:00. Tidak mengubah jadwal lain. */
+function pasangJadwalOptimasi() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    const h = t.getHandlerFunction();
+    if (h === 'dailyArchive' || h === 'weeklyReset' || h === 'lanjutArsip') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('dailyArchive').timeBased().everyDays(1).atHour(4).inTimezone(CFG.TZ).create();
+  ScriptApp.newTrigger('weeklyReset').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(5).inTimezone(CFG.TZ).create();
+  Logger.log('Jadwal terpasang: arsip harian 04:00-05:00 WIB, reset mingguan Senin 05:00-06:00 WIB.');
+}
+
+// ====== RESET MINGGUAN (setiap Senin 05:00 WIB, lihat pasangJadwalOptimasi) ======
 /** Jalankan SEKALI dari editor untuk memasang jadwal reset mingguan. */
 function pasangJadwalReset() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'weeklyReset') ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('weeklyReset').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(6).inTimezone(CFG.TZ).create();
-  Logger.log('Jadwal reset mingguan terpasang: setiap Senin pukul 06:00-07:00 WIB.');
+  ScriptApp.newTrigger('weeklyReset').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(5).inTimezone(CFG.TZ).create();
+  Logger.log('Jadwal reset mingguan terpasang: setiap Senin pukul 05:00-06:00 WIB.');
 }
 
 /**
@@ -469,6 +573,7 @@ function weeklyReset() {
       if (keep.length) put_(sh.getRange(2, 1, keep.length, HEAD[name].length), vals(keep));
       res[name === 'Tarikan' ? 'tarikan' : name.toLowerCase()] = out.length;
     });
+    bumpVer_();
     Logger.log('Reset mingguan selesai: ' + JSON.stringify(res) + ' -> ' + arsip.getUrl());
     return res;
   });
@@ -507,6 +612,7 @@ function prune_() {
       sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), HEAD[name].length).clearContent();
       if (keep.length) put_(sh.getRange(2, 1, keep.length, HEAD[name].length), keep.map(function (r) { return HEAD[name].map(function (k) { return r[k]; }); }));
     });
+    bumpVer_();
   });
 }
 
