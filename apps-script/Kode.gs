@@ -45,7 +45,7 @@ function setup() {
   const def = ss.getSheetByName('Sheet1') || ss.getSheetByName('Sheet 1');
   if (def && ss.getSheets().length > 1) ss.deleteSheet(def);
 
-  const cur = settings_();
+  const cur = settings_(true);
   const pin = function () { return String(Math.floor(1000 + Math.random() * 9000)); };
   const defaults = [
     ['jam', '08:00', 'Jam buka toko = batas waktu pasang price tag'],
@@ -64,7 +64,7 @@ function setup() {
   });
   ScriptApp.newTrigger('dailyArchive').timeBased().everyDays(1).atHour(6).inTimezone(CFG.TZ).create();
 
-  const s = settings_();
+  const s = settings_(true);
   Logger.log('SETUP SELESAI. Database: ' + ss.getUrl());
   Logger.log('PIN TL=' + s.PIN_TL + '  PIN MOD=' + s.PIN_MOD + '  PIN SM=' + s.PIN_SM + ' (lihat/ubah di sheet Settings)');
 }
@@ -134,15 +134,25 @@ function rows_(name) {
     return o;
   });
 }
-function settings_() {
+function settings_(fresh) {
+  const cache = CacheService.getScriptCache();
+  if (!fresh) { try { const hit = cache.get('settings'); if (hit) return JSON.parse(hit); } catch (e) {} }
   const o = {};
   try { rows_('Settings').forEach(function (r) { if (r.key) o[r.key] = r.value; }); } catch (e) {}
+  try { cache.put('settings', JSON.stringify(o), 120); } catch (e) {}
   return o;
 }
 function rootFolder_() { return DriveApp.getFolderById(CFG.FOLDER_ID); }
+/** Cari/buat subfolder. ID folder disimpan di cache supaya tidak mencari ulang di Drive setiap foto. */
 function folder_(parent, name) {
+  const cache = CacheService.getScriptCache();
+  const key = 'f_' + Utilities.base64EncodeWebSafe(parent.getId() + '/' + name).slice(0, 240);
+  const id = cache.get(key);
+  if (id) { try { const f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) {} }
   const it = parent.getFoldersByName(name);
-  return it.hasNext() ? it.next() : parent.createFolder(name);
+  const f = it.hasNext() ? it.next() : parent.createFolder(name);
+  try { cache.put(key, f.getId(), 21600); } catch (e) {}
+  return f;
 }
 function dateFolder_(date) { return folder_(rootFolder_(), date + ' - Tarikan PHJ'); }
 function today_() { return Utilities.formatDate(new Date(), CFG.TZ, 'yyyy-MM-dd'); }
@@ -156,7 +166,8 @@ function weekStart_(d) {
 }
 function checkAuth_(auth, roles) {
   if (!auth || !auth.role || !auth.pin) throw new Error('Silakan masuk dulu (nama, peran, PIN).');
-  const s = settings_();
+  let s = settings_();
+  if (String(s['PIN_' + auth.role] || '') !== String(auth.pin)) s = settings_(true); // PIN mungkin baru diubah di sheet
   if (String(s['PIN_' + auth.role] || '') !== String(auth.pin)) throw new Error('PIN salah untuk peran ' + (ROLES[auth.role] || auth.role) + '.');
   if (roles && roles.indexOf(auth.role) < 0) throw new Error('Peran ' + ROLES[auth.role] + ' tidak boleh melakukan ini.');
   if (!String(auth.name || '').trim()) throw new Error('Isi nama Anda.');
@@ -231,7 +242,7 @@ function uploadTarikan(auth, data) {
 }
 
 /** Simpan foto ke Drive (folder _masuk) lalu baca teksnya dengan OCR Google Drive. */
-function readTag(auth, dataUrl) {
+function readTag(auth, dataUrl, hint) {
   const name = checkAuth_(auth);
   const m = String(dataUrl || '').match(/^data:(image\/[a-z]+);base64,(.+)$/);
   if (!m) throw new Error('Foto tidak valid.');
@@ -242,9 +253,42 @@ function readTag(auth, dataUrl) {
   try {
     const doc = Drive.Files.create({ name: 'ocr_tmp_' + file.getId(), mimeType: 'application/vnd.google-apps.document', parents: [inbox.getId()] }, blob, { ocrLanguage: 'id' });
     text = DocumentApp.openById(doc.id).getBody().getText();
-    try { Drive.Files.remove(doc.id); } catch (x) { DriveApp.getFileById(doc.id).setTrashed(true); }
+    // dokumen OCR sementara dibiarkan di _masuk; dailyArchive membersihkannya (lebih cepat daripada menghapus di sini)
   } catch (e) { ocrError = String(e.message || e); }
-  return { photoId: file.getId(), text: text, ocrError: ocrError };
+  const out = { photoId: file.getId(), text: text, ocrError: ocrError, saved: null };
+  // Jalur cepat: kalau harga sistem ada di label, langsung simpan "Sesuai" di permintaan yang sama.
+  try {
+    const it = !ocrError && autoMatch_(text, hint);
+    if (it) out.saved = saveCheck(auth, { date: it[0], code: it[1], r: 'S', prices: ocrPrices_(text).slice(0, 6), note: '', photoId: file.getId() });
+  } catch (e) { out.saved = null; }
+  return out;
+}
+/** Sama dengan parseOCR di aplikasi: kode item 10 digit, barcode 13 digit, dan angka harga. */
+function ocrCodes_(t, n) { const out = []; const re = new RegExp('(^|\\D)(\\d{' + n + '})(?!\\d)', 'g'); let m; while ((m = re.exec(t))) out.push(m[2]); return out; }
+function ocrPrices_(t) {
+  const codes = ocrCodes_(t, 10), bcs = ocrCodes_(t, 13), ps = [];
+  const re = /(^|[^\d.,])(\d{1,3}(?:[.,]\d{3})+|\d{4,8})(?:[.,]\d{2})?(?!\d)/g; let m;
+  while ((m = re.exec(t))) {
+    const dg = m[2].replace(/[.,]/g, ''), n = +dg;
+    if (n >= 1000 && n <= 200000000 && !codes.some(function (c) { return c.indexOf(dg) >= 0; }) && !bcs.some(function (c) { return c.indexOf(dg) >= 0; }) && ps.indexOf(n) < 0) ps.push(n);
+  }
+  return ps;
+}
+/** hint = { auto:true, preset:bool, items:[[date, code, barcode, hargaBaru], ...] } dari aplikasi. */
+function autoMatch_(text, hint) {
+  if (!hint || !hint.auto || !Array.isArray(hint.items) || !hint.items.length || String(text).trim().length <= 3) return null;
+  const strip = function (s) { return String(s || '').replace(/^0+/, ''); };
+  const codes = ocrCodes_(text, 10), bcs = ocrCodes_(text, 13), prices = ocrPrices_(text);
+  let it = null;
+  if (hint.preset || hint.items.length === 1) {
+    it = hint.items[0];
+    if (hint.preset && codes.length && !codes.some(function (c) { return strip(c) === strip(it[1]); })) return null;
+  } else {
+    for (let i = 0; i < codes.length && !it; i++) it = hint.items.find(function (x) { return strip(x[1]) === strip(codes[i]); }) || null;
+    if (!it && bcs.length) it = hint.items.find(function (x) { return x[2] && x[2] === bcs[0]; }) || null;
+  }
+  if (!it || prices.indexOf(Number(it[3])) < 0) return null;
+  return it;
 }
 
 function discardPhoto(auth, id) {
@@ -336,6 +380,7 @@ function saveSettings(auth, o) {
   const sh = sheet_('Settings');
   const map = { jam: /^\d{2}:\d{2}$/.test(o.jam) ? o.jam : '08:00', mod: String(Math.min(100, Math.max(1, Number(o.mod) || 10))), sm: String(Math.min(100, Math.max(1, Number(o.sm) || 50))) };
   rows_('Settings').forEach(function (r) { if (r.key in map) sh.getRange(r._row, 2).setValue(map[r.key]); });
+  try { CacheService.getScriptCache().remove('settings'); } catch (e) {}
   return boot().set;
 }
 
@@ -482,7 +527,7 @@ function makeReport_(date) {
   const fmtT = function (t) { return t ? t.slice(8, 10) + '/' + t.slice(5, 7) + ' ' + t.slice(11, 16) : ''; };
   const fd = function (d) { return d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4); };
   const hs = function (c) { return !c ? '-' : c.r === 'S' ? 'Sesuai' : c.r === 'N' ? 'Tidak ada stok' : 'Tidak sesuai'; };
-  const pc = function (a, b) { return b ? Math.round(a / b * 100) + '%' : '-'; };
+  const pc = function (a, b) { return b ? Math.floor(a / b * 100) + '%' : '-'; };
   const byKey = {}; items.forEach(function (i) { byKey[i.key] = i; });
   const sm = day.samples['SM_' + day.week], md = day.samples['MOD_' + date];
   const mi = (md ? md.keys : []).map(function (k) { return byKey[k]; }).filter(Boolean);
@@ -504,8 +549,8 @@ function makeReport_(date) {
   h += '<tr><td>TL Commercial (semua item)</td><td class="r">' + all.length + '</td><td class="r">' + tl.sel + '</td><td class="r">' + tl.s + '</td><td class="r">' + tl.t + '</td><td class="r">' + tl.n + '</td><td class="r">' + tl.todo + '</td><td>' + nLate + ' difoto lewat jam buka</td></tr>';
   h += '<tr><td>MOD (sampling harian)</td><td class="r">' + mi.length + '</td><td class="r">' + mc.sel + '</td><td class="r">' + mc.s + '</td><td class="r">' + mc.t + '</td><td class="r">' + mc.n + '</td><td class="r">' + mc.todo + '</td><td>' + (md ? '' : 'Daftar sampling belum dibuat') + '</td></tr>';
   h += '<tr><td>Store Manager (sampling mingguan)</td><td class="r">' + si.length + '</td><td class="r">' + sc.sel + '</td><td class="r">' + sc.s + '</td><td class="r">' + sc.t + '</td><td class="r">' + sc.n + '</td><td class="r">' + sc.todo + '</td><td>Target ' + e(s.sm || 50) + '% = ' + target + ' dari ' + items.length + ' item minggu ini: ' + (sc.sel >= target && items.length ? 'TERCAPAI' : 'belum tercapai') + '</td></tr></table>';
-  h += '<h2>Per kategori</h2><table><tr><th>Kategori</th><th>Item</th><th>Tdk ada stok</th><th>TL difoto</th><th>% TL</th><th>TL tdk sesuai</th><th>MOD dicek</th></tr>';
-  cats.forEach(function (c) { const its = all.filter(function (i) { return i.cat === c; }); const o = cnt(its, 'TL'); h += '<tr><td>' + e(c) + '</td><td class="r">' + its.length + '</td><td class="r">' + o.n + '</td><td class="r">' + (o.s + o.t) + '</td><td class="r">' + pc(o.s + o.t, its.length - o.n) + '</td><td class="r">' + o.t + '</td><td class="r">' + its.filter(function (i) { return C.MOD[i.key] && C.MOD[i.key].r !== 'N'; }).length + '</td></tr>'; });
+  h += '<h2>Per kategori</h2><table><tr><th>Kategori</th><th>Item</th><th>Tdk ada stok</th><th>TL difoto</th><th>% selesai</th><th>TL tdk sesuai</th><th>MOD dicek</th></tr>';
+  cats.forEach(function (c) { const its = all.filter(function (i) { return i.cat === c; }); const o = cnt(its, 'TL'); h += '<tr><td>' + e(c) + '</td><td class="r">' + its.length + '</td><td class="r">' + o.n + '</td><td class="r">' + (o.s + o.t) + '</td><td class="r">' + pc(o.s + o.t + o.n, its.length) + '</td><td class="r">' + o.t + '</td><td class="r">' + its.filter(function (i) { return C.MOD[i.key] && C.MOD[i.key].r !== 'N'; }).length + '</td></tr>'; });
   h += '</table><h2>Temuan tidak sesuai (' + finds.length + ')</h2>';
   if (finds.length) {
     h += '<table><tr><th>Foto</th><th>Pemeriksa</th><th>Item</th><th>Harga sistem</th><th>Harga di label</th><th>Waktu</th><th>Catatan</th></tr>';
