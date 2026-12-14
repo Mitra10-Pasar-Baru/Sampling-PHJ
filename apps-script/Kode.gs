@@ -142,7 +142,7 @@ function settings_(fresh) {
   if (!fresh) { try { const hit = cache.get('settings'); if (hit) return JSON.parse(hit); } catch (e) {} }
   const o = {};
   try { rows_('Settings').forEach(function (r) { if (r.key) o[r.key] = r.value; }); } catch (e) {}
-  try { cache.put('settings', JSON.stringify(o), 120); } catch (e) {}
+  if (Object.keys(o).length) { try { cache.put('settings', JSON.stringify(o), 120); } catch (e) {} } // jangan simpan hasil baca yang gagal
   return o;
 }
 function rootFolder_() { return DriveApp.getFolderById(CFG.FOLDER_ID); }
@@ -334,7 +334,7 @@ function hintItems_(hint) {
   if (!hint.date || !/^\d{4}-\d{2}-\d{2}$/.test(hint.date)) return null;
   const all = weekItems_(weekStart_(hint.date)).items;
   const items = all.filter(function (r) { return hint.scope === 'week' || r[0] === hint.date; }).map(function (r) { return [r[0], r[1], r[2] || '', r[7]]; });
-  return { auto: true, preset: false, items: items };
+  return { auto: true, preset: false, items: items, fromServer: true };
 }
 /** Sama dengan parseOCR di aplikasi: kode item 10 digit, barcode 13 digit, dan angka harga. */
 function ocrCodes_(t, n) { const out = []; const re = new RegExp('(^|\\D)(\\d{' + n + '})(?!\\d)', 'g'); let m; while ((m = re.exec(t))) out.push(m[2]); return out; }
@@ -353,7 +353,7 @@ function autoMatch_(text, hint) {
   const strip = function (s) { return String(s || '').replace(/^0+/, ''); };
   const codes = ocrCodes_(text, 10), bcs = ocrCodes_(text, 13), prices = ocrPrices_(text);
   let it = null;
-  if (hint.preset || hint.items.length === 1) {
+  if (hint.preset || (hint.items.length === 1 && !hint.fromServer)) { // 1 item dari aplikasi = sudah dikenali (barcode/dipilih)
     it = hint.items[0];
     if (hint.preset && codes.length && !codes.some(function (c) { return strip(c) === strip(it[1]); })) return null;
   } else {
@@ -424,7 +424,7 @@ function makeSample(auth, role, date) {
   const day = getDay(date);
   return withLock_(function () {
     const ns = {};
-    day.checks.forEach(function (c) { if (c.r === 'N') ns[c.date + '|' + c.code] = 1; });
+    weekChecks_(w, 0).forEach(function (c) { if (c.r === 'N') ns[c.date + '|' + c.code] = 1; }); // dibaca ulang di dalam lock: tanda tidak ada stok terbaru ikut
     const sh = sheet_('Samples');
     const ex = rows_('Samples').filter(function (r) { return r.id === id; })[0];
     const prevKeys = ex ? JSON.parse(ex.keys || '[]') : [];
