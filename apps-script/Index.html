@@ -179,7 +179,7 @@ body.narrow .wrap{max-width:480px}
 <section id="v-data" hidden>
   <h3>Upload data tarikan PHJ</h3>
   <div class="panel" id="upPanel">
-    <p class="note" style="margin-top:0">Pilih file CSV "Selling Price Changes Report" (format seperti PHJ.CSV). Tanggal diambil dari baris Period. Bisa dilakukan TL Commercial atau Store Manager.</p>
+    <p class="note" style="margin-top:0">Pilih file CSV "Selling Price Changes Report" (format seperti PHJ.CSV). Tanggal diambil dari baris Period. Tarikan tanggal baru langsung tersimpan setelah file dipilih. Bisa dilakukan TL Commercial atau Store Manager.</p>
     <label class="btn pri">Pilih file CSV<input id="csvIn" type="file" accept=".csv,.CSV,text/csv,text/plain" hidden></label>
     <div id="csvPrev"></div>
   </div>
@@ -624,16 +624,22 @@ $('csvIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.va
   const p=parsePHJ(await f.text());parsed=p;
   if(!p.rows.length||!p.period){$('csvPrev').innerHTML='<p class="note" style="color:var(--bad)">File tidak dikenali: tidak ada baris Period atau baris data.</p>';parsed=null;return}
   const exists=dmeta(p.period);const cats=[...new Set(p.rows.map(r=>r[2]))];
+  // Tarikan tanggal baru langsung disimpan tanpa tombol. Kalau tanggalnya sudah ada (mis. salah pilih file kemarin), tetap minta konfirmasi.
   $('csvPrev').innerHTML=`<div class="cards" style="margin-top:12px">${kpi('Tanggal tarikan',fmtD(p.period))}${kpi('Item',p.rows.length)}${kpi('Kategori',cats.length)}</div>
    ${exists?'<p class="note" style="color:var(--warn)">Tarikan tanggal ini sudah ada. Menyimpan akan mengganti daftar item; hasil foto yang sudah ada tetap disimpan.</p>':''}
+   <p class="note" id="csvMsg"></p>
    <div class="row" style="margin-top:10px"><button class="btn pri" id="saveCsv">${exists?'Ganti data tarikan':'Simpan tarikan'}</button><button class="btn" id="cancelCsv">Batal</button></div>`;
   $('cancelCsv').onclick=()=>{parsed=null;$('csvPrev').innerHTML=''};
-  $('saveCsv').onclick=async()=>{
+  const save=async()=>{
     if(!(auth&&['TL','SM'].includes(auth.role))&&!await need('TL'))return;
-    const btn=$('saveCsv');btn.disabled=true;btn.textContent='Menyimpan…';
-    try{const r=await api('uploadTarikan',auth,parsed);toast('Tarikan '+fmtD(r.date)+' tersimpan ('+r.count+' item)');parsed=null;$('csvPrev').innerHTML='';
+    const btn=$('saveCsv');btn.disabled=true;btn.textContent='Menyimpan…';$('cancelCsv').disabled=true;$('csvMsg').textContent='Menyimpan tarikan, tunggu sebentar…';
+    try{const r=await api('uploadTarikan',auth,parsed);parsed=null;
+      $('csvPrev').innerHTML=`<p class="note" style="color:var(--ok,#2e7d32);font-weight:bold">Tarikan ${esc(fmtD(r.date))} tersimpan (${r.count} item).</p>`;
+      toast('Tarikan '+fmtD(r.date)+' tersimpan ('+r.count+' item)');
       S.date=r.date;ls.set('phj-date',S.date);await loadAll()}
-    catch(e){btn.disabled=false;btn.textContent='Coba lagi';toast(e)}};
+    catch(e){btn.disabled=false;btn.textContent='Coba simpan lagi';$('cancelCsv').disabled=false;$('csvMsg').innerHTML='<span style="color:var(--bad)">Gagal menyimpan: '+esc(String(e&&e.message||e))+'</span>';toast(e)}};
+  $('saveCsv').onclick=save;
+  if(!exists)save();
 };
 $('saveSet').onclick=async()=>{if(!await need('SM'))return;
   try{S.set=await api('saveSettings',auth,{jam:$('sJam').value,mod:$('sMod').value,sm:$('sSm').value});$('setNote').textContent='Tersimpan.';render()}catch(e){$('setNote').textContent=e}};
