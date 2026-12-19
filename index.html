@@ -239,11 +239,16 @@ const sheetOpen=()=>!$('sheet').hidden;
 /* ---------- parsing ---------- */
 function pNum(s){s=String(s||'').trim();if(/[.,]\d{2}$/.test(s)&&s.length>3)s=s.slice(0,-3);const n=Number(s.replace(/[.,\s]/g,''));return isFinite(n)?n:0}
 function pDate(s){const m=String(s||'').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);if(!m)return'';let y=+m[3];if(y<100)y+=2000;return y+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0')}
+function splitCSV(l,d){const out=[];let cur='',q=false;for(let i=0;i<l.length;i++){const c=l[i];if(q){if(c=='"'){if(l[i+1]=='"'){cur+='"';i++}else q=false}else cur+=c}else if(c=='"')q=true;else if(c==d){out.push(cur);cur=''}else cur+=c}out.push(cur);return out}
 function parsePHJ(text){
-  let period='',site='';const map=new Map();
-  for(const raw of text.split(/\r?\n/)){const l=raw.trim();if(!l)continue;
-    if(/^Period;/i.test(l)){period=pDate(l.split(';')[1]);continue}
-    const f=l.split(';');if(f.length<15||!/^\d+$/.test(f[0].trim())||f[3].trim().length<6)continue;
+  let period='',site='';const map=new Map();text=String(text||'').replace(/^\uFEFF/,'');
+  const lines=text.split(/\r?\n/);
+  const hdr=lines.find(x=>/^\s*(Period|Site ID)\s*[;,\t]/i.test(x))||'';
+  const d=(hdr.match(/^\s*(?:Period|Site ID)\s*([;,\t])/i)||[,';'])[1];
+  for(const raw of lines){const l=raw.trim();if(!l)continue;
+    const f=splitCSV(l,d);
+    if(/^Period$/i.test(f[0].trim())){period=pDate(f[1]);continue}
+    if(f.length<15||!/^\d+$/.test(f[0].trim())||f[3].trim().length<6)continue;
     site=f[1].trim();
     map.set(f[3].trim(),[f[3].trim(),f[2].trim(),f[4].trim(),f[10].trim(),f[12].trim(),pNum(f[13]),pNum(f[14]),pDate(f[15]),(f[8]||'').trim()]);}
   return{period,site,rows:[...map.values()]};

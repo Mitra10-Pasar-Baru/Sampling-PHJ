@@ -1,7 +1,7 @@
 /* Service worker Sampling Price Tag PHJ: menyimpan tampilan aplikasi di HP supaya cepat dibuka dan tetap
    terbuka walau sinyal lemah. Data (panggilan ke Apps Script) TIDAK disimpan di sini.
    Domain github.io dipakai bersama aplikasi lain milik organisasi, jadi hanya cache berawalan "phj-" yang disentuh. */
-const CACHE = 'phj-v1';
+const CACHE = 'phj-v2';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
