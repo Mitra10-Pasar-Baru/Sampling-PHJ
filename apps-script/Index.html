@@ -250,7 +250,8 @@ function parsePHJ(text){
     if(/^Period$/i.test(f[0].trim())){period=pDate(f[1]);continue}
     if(f.length<15||!/^\d+$/.test(f[0].trim())||f[3].trim().length<6)continue;
     site=f[1].trim();
-    map.set(f[3].trim(),[f[3].trim(),f[2].trim(),f[4].trim(),f[10].trim(),f[12].trim(),pNum(f[13]),pNum(f[14]),pDate(f[15]),(f[8]||'').trim()]);}
+    const code=/^\d{7,9}$/.test(f[3].trim())?f[3].trim().padStart(10,'0'):f[3].trim(); // Excel membuang nol di depan item code
+    map.set(code,[code,f[2].trim(),f[4].trim(),f[10].trim(),f[12].trim(),pNum(f[13]),pNum(f[14]),pDate(f[15]),(f[8]||'').trim()]);}
   return{period,site,rows:[...map.values()]};
 }
 function parseOCR(text){
@@ -626,8 +627,15 @@ function renderData(){
 }
 let parsed=null;
 $('csvIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';
-  const p=parsePHJ(await f.text());parsed=p;
-  if(!p.rows.length||!p.period){$('csvPrev').innerHTML='<p class="note" style="color:var(--bad)">File tidak dikenali: tidak ada baris Period atau baris data.</p>';parsed=null;return}
+  const buf=new Uint8Array(await f.arrayBuffer());
+  const bad=m=>{$('csvPrev').innerHTML='<p class="note" style="color:var(--bad)">'+m+'</p>';parsed=null};
+  if(buf[0]===0x50&&buf[1]===0x4B){bad('File "'+esc(f.name)+'" adalah file Excel (.xlsx), bukan CSV. Buka di Excel lalu Simpan Sebagai &rarr; CSV, atau upload file CSV asli dari sistem.');return}
+  const txt=(buf[0]===0xFF&&buf[1]===0xFE)?new TextDecoder('utf-16le').decode(buf):(buf[0]===0xFE&&buf[1]===0xFF)?new TextDecoder('utf-16be').decode(buf):new TextDecoder('utf-8').decode(buf);
+  const p=parsePHJ(txt);parsed=p;
+  if(!p.rows.length||!p.period){
+    // Tampilkan potongan isi file supaya penyebabnya bisa dilihat dari screenshot.
+    const head=txt.replace(/^\uFEFF/,'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean).slice(0,3).map(x=>esc(x.slice(0,110))).join('<br>');
+    bad('File tidak dikenali: '+(!p.period?'baris Period (tanggal) tidak ditemukan':'baris Period ada, tapi tidak ada baris item yang terbaca')+'.<br><span style="opacity:.8">File: '+esc(f.name)+' ('+Math.round(buf.length/1024)+' KB) &middot; item terbaca: '+p.rows.length+'</span><br><code style="font-size:11px;word-break:break-all">'+(head||'(file kosong)')+'</code><br>Kirim screenshot ini ke admin.');return}
   const exists=dmeta(p.period);const cats=[...new Set(p.rows.map(r=>r[2]))];
   // Tarikan tanggal baru langsung disimpan tanpa tombol. Kalau tanggalnya sudah ada (mis. salah pilih file kemarin), tetap minta konfirmasi.
   $('csvPrev').innerHTML=`<div class="cards" style="margin-top:12px">${kpi('Tanggal tarikan',fmtD(p.period))}${kpi('Item',p.rows.length)}${kpi('Kategori',cats.length)}</div>
