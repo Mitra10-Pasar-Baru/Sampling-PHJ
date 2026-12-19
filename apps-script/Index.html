@@ -179,7 +179,7 @@ body.narrow .wrap{max-width:480px}
 <section id="v-data" hidden>
   <h3>Upload data tarikan PHJ</h3>
   <div class="panel" id="upPanel">
-    <p class="note" style="margin-top:0">Pilih file CSV "Selling Price Changes Report" (format seperti PHJ.CSV). Tanggal diambil dari baris Period. Tarikan tanggal baru langsung tersimpan setelah file dipilih. Bisa dilakukan TL Commercial atau Store Manager.</p>
+    <p class="note" style="margin-top:0">Pilih file CSV "Selling Price Changes Report" (format seperti PHJ.CSV). Tanggal diambil dari baris Period. Tarikan tanggal baru langsung tersimpan setelah file dipilih. Bisa dilakukan TL Commercial, MOD, atau Store Manager.</p>
     <label class="btn pri">Pilih file CSV<input id="csvIn" type="file" accept=".csv,.CSV,text/csv,text/plain" hidden></label>
     <div id="csvPrev"></div>
   </div>
@@ -644,7 +644,7 @@ $('csvIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.va
    <div class="row" style="margin-top:10px"><button class="btn pri" id="saveCsv">${exists?'Ganti data tarikan':'Simpan tarikan'}</button><button class="btn" id="cancelCsv">Batal</button></div>`;
   $('cancelCsv').onclick=()=>{parsed=null;$('csvPrev').innerHTML=''};
   const save=async()=>{
-    if(!(auth&&['TL','SM'].includes(auth.role))&&!await need('TL'))return;
+    if(!(auth&&['TL','MOD','SM'].includes(auth.role))&&!await need('TL'))return;
     const btn=$('saveCsv');btn.disabled=true;btn.textContent='Menyimpan…';$('cancelCsv').disabled=true;$('csvMsg').textContent='Menyimpan tarikan, tunggu sebentar…';
     try{const r=await api('uploadTarikan',auth,parsed);parsed=null;
       $('csvPrev').innerHTML=`<p class="note" style="color:var(--ok,#2e7d32);font-weight:bold">Tarikan ${esc(fmtD(r.date))} tersimpan (${r.count} item).</p>`;

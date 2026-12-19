@@ -273,7 +273,7 @@ function samples_(date, w) {
 }
 
 function uploadTarikan(auth, data) {
-  const name = checkAuth_(auth, ['TL', 'SM']);
+  const name = checkAuth_(auth, ['TL', 'MOD', 'SM']);
   if (!data || !/^\d{4}-\d{2}-\d{2}$/.test(data.period) || !data.rows || !data.rows.length) throw new Error('Data tarikan tidak valid.');
   return withLock_(function () {
     const date = data.period;
