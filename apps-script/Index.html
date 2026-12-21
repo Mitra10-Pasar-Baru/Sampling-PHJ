@@ -704,6 +704,11 @@ function renderData(){
 let parsed=null;
 $('csvIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';
   const buf=new Uint8Array(await f.arrayBuffer());
+  // File promosi (Excel apa pun, atau CSV berisi "Promosi"/Net Sales) yang dipilih di sini langsung diproses sebagai laporan POP.
+  const head0=new TextDecoder('utf-8').decode(buf.slice(0,4000));
+  if(S.hasPop&&((buf[0]===0x50&&buf[1]===0x4B)||(buf[0]===0xD0&&buf[1]===0xCF)||/Promosi|Net[ _]Sales/i.test(head0))){
+    $('csvPrev').innerHTML='<p class="note" style="color:var(--warn)">File "'+esc(f.name)+'" adalah Report Promosi Discount, jadi diproses sebagai laporan POP di bawah.</p>';
+    $('promoPanel').scrollIntoView({behavior:'smooth',block:'start'});handlePromoFile(f);return}
   const bad=m=>{$('csvPrev').innerHTML='<p class="note" style="color:var(--bad)">'+m+'</p>';parsed=null};
   if(buf[0]===0x50&&buf[1]===0x4B){bad('File "'+esc(f.name)+'" adalah file Excel (.xlsx), bukan CSV. Buka di Excel lalu Simpan Sebagai &rarr; CSV, atau upload file CSV asli dari sistem.');return}
   const txt=(buf[0]===0xFF&&buf[1]===0xFE)?new TextDecoder('utf-16le').decode(buf):(buf[0]===0xFE&&buf[1]===0xFF)?new TextDecoder('utf-16be').decode(buf):new TextDecoder('utf-8').decode(buf);
@@ -774,20 +779,26 @@ const xNum=sNum;
 /** CSV (pemisah ; , atau tab) jadi array baris, sama seperti hasil baca Excel. */
 function csvToAoa(text){
   const lines=String(text||'').replace(/^\uFEFF/,'').split(/\r?\n/);
-  const hdr=lines.find(l=>/item no/i.test(l))||lines[0]||'';
-  const d=[';','\t',','].map(c=>[c,hdr.split(c).length]).sort((a,b)=>b[1]-a[1])[0][0];
+  const hdr=lines.find(l=>/item[ _]no/i.test(l))||lines[0]||'';
+  const d=['|',';','\t',','].map(c=>[c,hdr.split(c).length]).sort((a,b)=>b[1]-a[1])[0][0];
   return lines.filter(l=>l.trim()).map(l=>splitCSV(l,d));
 }
 /** Baca isi sheet (array baris) jadi {date, keys, rows}. Kolom dicari dari judulnya, jadi urutan kolom boleh berubah. */
 function parsePromo(aoa){
-  const hi=aoa.findIndex(r=>Array.isArray(r)&&r.some(c=>/^item no$/i.test(String(c||'').trim()))&&r.some(c=>/^net sales$/i.test(String(c||'').trim())));
+  // Judul kolom bisa "Item No" (Excel) atau "Item_No" (CSV pemisah |): disamakan dulu.
+  const norm=c=>String(c??'').trim().toLowerCase().replace(/[_\s]+/g,' ');
+  const hi=aoa.findIndex(r=>Array.isArray(r)&&r.some(c=>/^item (no|code)\b/.test(norm(c)))&&r.some(c=>/^net\b/.test(norm(c))));
   if(hi<0)throw'Judul kolom (Item No, Net Sales, …) tidak ditemukan. Pastikan file adalah "Report Promosi Discount".';
-  const H=aoa[hi].map(c=>String(c||'').trim().toLowerCase());
-  const col=n=>H.indexOf(n);
-  const C={sd:col('starting date'),ed:col('ending date'),ty:col('type'),no:col('item no'),nm:col('item name'),cat:col('category name'),mb:col('master brand name'),pr:col('sales price (inc)'),pno:col('promo no'),pnm:col('promo name'),net:col('net sales'),stok:col('current stok')};
-  for(const [k,v] of Object.entries(C))if(v<0&&!['mb','ty'].includes(k))throw'Kolom "'+k+'" tidak ditemukan di file promosi.';
+  const H=aoa[hi].map(norm);
+  const col=(...res)=>{for(const re of res){const k=H.findIndex(h=>re.test(h));if(k>=0)return k}return -1};
+  const C={sd:col(/^start(ing)? date/),ed:col(/^end(ing)? date/),ty:col(/^type( item)?$/),no:col(/^item (no|code)\b/),nm:col(/^item name/,/^desc/),cat:col(/^category( name)?$/,/^cat/),
+    mb:col(/master brand/),pr:col(/^sales price/,/^price/,/harga/),pno:col(/^promo (no|number|id)/),pnm:col(/^promo (name|desc)/),net:col(/^net sales/,/^net/),stok:col(/^current sto[ck]/,/sto[ck]/)};
+  const NM={sd:'Starting Date',ed:'Ending Date',no:'Item No',nm:'Item Name',cat:'Category Name',pr:'Sales Price',pno:'Promo No',pnm:'Promo Name',net:'Net Sales',stok:'Current Stok'};
+  for(const [k,v] of Object.entries(C))if(v<0&&NM[k])throw'Kolom "'+NM[k]+'" tidak ditemukan di file promosi. Kolom yang ada: '+aoa[hi].slice(0,30).join(', ');
   let date='';
+  const MON={jan:1,feb:2,mar:3,apr:4,may:5,mei:5,jun:6,jul:7,aug:8,agu:8,sep:9,oct:10,okt:10,nov:11,dec:12,des:12};
   for(const r of aoa.slice(0,hi)){const m=String((r||[]).join(' ')).match(/Promosi Date\s*:\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i);if(m){date=m[3]+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0');break}}
+  if(!date)for(const r of aoa.slice(0,hi)){const m=String((r||[]).join(' ')).match(/\b(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})\b/);if(m&&MON[m[2].toLowerCase()]){date=m[3]+'-'+String(MON[m[2].toLowerCase()]).padStart(2,'0')+'-'+m[1].padStart(2,'0');break}} // "Monday, 21 Dec 2026" di baris UserID
   // Urutan tanggal di CSV bisa bulan/tanggal (format sistem) atau tanggal/bulan (Excel Indonesia): lihat dari isi kolom.
   let dm=false;for(const r of aoa.slice(hi+1,hi+3000)){for(const c of [C.sd,C.ed]){const m=String(r&&r[c]||'').match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-]\d{4}/);if(m&&+m[1]>12){dm=true;break}}if(dm)break}
   const keys=[],rows=[],seen=new Set();
@@ -804,7 +815,8 @@ function parsePromo(aoa){
   return{date,keys,rows};
 }
 let parsedPromo=null;
-$('xlsIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';
+$('xlsIn').onchange=e=>{const f=e.target.files[0];if(!f)return;e.target.value='';handlePromoFile(f)};
+async function handlePromoFile(f){
   const box=$('xlsPrev');const bad=m=>{box.innerHTML='<p class="note" style="color:var(--bad)">'+m+'</p>';parsedPromo=null};
   box.innerHTML='<p class="note">Membaca file '+esc(f.name)+'…</p>';
   let p;
@@ -835,7 +847,7 @@ $('xlsIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.va
     catch(err){btn.disabled=false;btn.textContent='Coba simpan lagi';$('cancelXls').disabled=false;$('xlsMsg').innerHTML='<span style="color:var(--bad)">Gagal menyimpan: '+esc(String(err&&err.message||err))+'</span>';toast(err)}};
   $('saveXls').onclick=save;
   if(!exists)save();
-};
+}
 $('saveSet').onclick=async()=>{if(!await need('SM'))return;
   try{S.set=await api('saveSettings',auth,{jam:$('sJam').value,mod:$('sMod').value,sm:$('sSm').value});$('setNote').textContent='Tersimpan.';render()}catch(e){$('setNote').textContent=e}};
 $('arcBtn').onclick=async()=>{const b=$('arcBtn');b.disabled=true;b.textContent='Mengarsipkan…';
