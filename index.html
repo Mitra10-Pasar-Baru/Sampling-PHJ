@@ -198,8 +198,8 @@ body.narrow .wrap{max-width:480px}
   </div>
   <h3>2. Upload Report Promosi Discount (POP)</h3>
   <div class="panel" id="promoPanel">
-    <p class="note" style="margin-top:0">Pilih file Excel "Report Promosi Discount" (.xlsx) hasil tarikan pagi. Aplikasi membandingkannya dengan tarikan promosi sebelumnya: item dengan promo baru atau harga promo berubah <b>dan stoknya ada</b> masuk daftar pasang POP, item yang promonya sudah tidak ada masuk daftar copot POP. File langsung tersimpan setelah dipilih.</p>
-    <label class="btn pri">Pilih file Excel promosi<input id="xlsIn" type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>
+    <p class="note" style="margin-top:0">Pilih file "Report Promosi Discount" hasil tarikan pagi, boleh Excel (.xlsx/.xls) atau CSV, nama file bebas. Aplikasi membandingkannya dengan tarikan promosi sebelumnya: item dengan promo baru atau harga promo berubah <b>dan stoknya ada</b> masuk daftar pasang POP, item yang promonya sudah tidak ada masuk daftar copot POP. File langsung tersimpan setelah dipilih.</p>
+    <label class="btn pri">Pilih file promosi (Excel / CSV)<input id="xlsIn" type="file" hidden></label>
     <div id="xlsPrev"></div>
   </div>
   <h3 id="dateTblT">Tarikan tersimpan &amp; arsip</h3>
@@ -753,14 +753,31 @@ async function loadXLSX(){
     try{await new Promise((res,rej)=>{const sc=document.createElement('script');sc.src=u;sc.onload=res;sc.onerror=rej;document.head.appendChild(sc)});if(window.XLSX)return window.XLSX}catch{}}
   throw 'Pembaca file Excel gagal dimuat. Periksa koneksi internet lalu coba lagi.';
 }
-function xDate(v){
+function xDate(v,dm){
   if(v==null||v==='')return'';
   if(typeof v==='number')return new Date(Math.round((v-25569)*864e5)).toISOString().slice(0,10);
   const t=String(v).trim();let m=t.match(/^(\d{4})-(\d{2})-(\d{2})/);if(m)return m[0];
-  m=t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);if(m)return m[3]+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0'); // format laporan: bulan/tanggal/tahun
+  m=t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/);if(m){let[mo,dd]=[m[1],m[2]];if(dm||+mo>12)[mo,dd]=[dd,mo];return m[3]+'-'+mo.padStart(2,'0')+'-'+dd.padStart(2,'0')} // format laporan: bulan/tanggal/tahun; dm=true: tanggal/bulan/tahun
   return'';
 }
-const xNum=v=>typeof v==='number'?v:pNum(v);
+/** Angka dari Excel/CSV: 1,699,000.00 · 1.699.000,00 · 186000.0352 · 1699000 */
+function sNum(v){
+  if(typeof v==='number')return v;
+  let t=String(v??'').trim().replace(/[^\d.,-]/g,'');if(!t)return 0;
+  const seps=t.match(/[.,]/g)||[];const lc=t.lastIndexOf(','),ld=t.lastIndexOf('.');let dec=-1;
+  if(lc>=0&&ld>=0)dec=Math.max(lc,ld);
+  else if(seps.length===1){const i=Math.max(lc,ld);if(t.length-i-1!==3)dec=i} // satu pemisah + 3 digit = ribuan
+  const int=(dec<0?t:t.slice(0,dec)).replace(/[.,]/g,''),fr=dec<0?'':t.slice(dec+1).replace(/[.,]/g,'');
+  const n=Number(int+(fr?'.'+fr:''));return isFinite(n)?n:0;
+}
+const xNum=sNum;
+/** CSV (pemisah ; , atau tab) jadi array baris, sama seperti hasil baca Excel. */
+function csvToAoa(text){
+  const lines=String(text||'').replace(/^\uFEFF/,'').split(/\r?\n/);
+  const hdr=lines.find(l=>/item no/i.test(l))||lines[0]||'';
+  const d=[';','\t',','].map(c=>[c,hdr.split(c).length]).sort((a,b)=>b[1]-a[1])[0][0];
+  return lines.filter(l=>l.trim()).map(l=>splitCSV(l,d));
+}
 /** Baca isi sheet (array baris) jadi {date, keys, rows}. Kolom dicari dari judulnya, jadi urutan kolom boleh berubah. */
 function parsePromo(aoa){
   const hi=aoa.findIndex(r=>Array.isArray(r)&&r.some(c=>/^item no$/i.test(String(c||'').trim()))&&r.some(c=>/^net sales$/i.test(String(c||'').trim())));
@@ -771,6 +788,8 @@ function parsePromo(aoa){
   for(const [k,v] of Object.entries(C))if(v<0&&!['mb','ty'].includes(k))throw'Kolom "'+k+'" tidak ditemukan di file promosi.';
   let date='';
   for(const r of aoa.slice(0,hi)){const m=String((r||[]).join(' ')).match(/Promosi Date\s*:\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i);if(m){date=m[3]+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0');break}}
+  // Urutan tanggal di CSV bisa bulan/tanggal (format sistem) atau tanggal/bulan (Excel Indonesia): lihat dari isi kolom.
+  let dm=false;for(const r of aoa.slice(hi+1,hi+3000)){for(const c of [C.sd,C.ed]){const m=String(r&&r[c]||'').match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-]\d{4}/);if(m&&+m[1]>12){dm=true;break}}if(dm)break}
   const keys=[],rows=[],seen=new Set();
   for(const r of aoa.slice(hi+1)){
     if(!r)continue;let code=String(r[C.no]??'').trim();if(!code)continue;
@@ -780,7 +799,7 @@ function parsePromo(aoa){
     const stok=xNum(r[C.stok]),type=C.ty<0?'item':String(r[C.ty]||'').trim().toLowerCase();
     if(type!=='item'||!(stok>0)||seen.has(code))continue;seen.add(code);
     const disc=price>0?String(Math.round((1-net/price)*1000)/10):'';
-    rows.push([code,String(r[C.cat]||'').trim(),String(r[C.nm]||'').trim().replace(/\s+/g,' '),C.mb<0?'':String(r[C.mb]||'').trim(),price,disc,net,xDate(r[C.sd]),xDate(r[C.ed]),pno,String(r[C.pnm]||'').trim(),stok,key]);
+    rows.push([code,String(r[C.cat]||'').trim(),String(r[C.nm]||'').trim().replace(/\s+/g,' '),C.mb<0?'':String(r[C.mb]||'').trim(),price,disc,net,xDate(r[C.sd],dm),xDate(r[C.ed],dm),pno,String(r[C.pnm]||'').trim(),stok,key]);
   }
   return{date,keys,rows};
 }
@@ -789,8 +808,12 @@ $('xlsIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.va
   const box=$('xlsPrev');const bad=m=>{box.innerHTML='<p class="note" style="color:var(--bad)">'+m+'</p>';parsedPromo=null};
   box.innerHTML='<p class="note">Membaca file '+esc(f.name)+'…</p>';
   let p;
-  try{const X=await loadXLSX();const wb=X.read(new Uint8Array(await f.arrayBuffer()),{type:'array'});
-    const ws=wb.Sheets[wb.SheetNames[0]];p=parsePromo(X.utils.sheet_to_json(ws,{header:1,raw:true,defval:''}))}
+  try{const buf=new Uint8Array(await f.arrayBuffer());
+    const excel=(buf[0]===0x50&&buf[1]===0x4B)||(buf[0]===0xD0&&buf[1]===0xCF); // .xlsx (zip) / .xls lama
+    if(excel){const X=await loadXLSX();const wb=X.read(buf,{type:'array'});const ws=wb.Sheets[wb.SheetNames[0]];p=parsePromo(X.utils.sheet_to_json(ws,{header:1,raw:true,defval:''}))}
+    else{const txt=(buf[0]===0xFF&&buf[1]===0xFE)?new TextDecoder('utf-16le').decode(buf):(buf[0]===0xFE&&buf[1]===0xFF)?new TextDecoder('utf-16be').decode(buf):new TextDecoder('utf-8').decode(buf);
+      if(/<html|<table/i.test(txt.slice(0,2000))){const X=await loadXLSX();const wb=X.read(txt,{type:'string'});p=parsePromo(X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:''}))} // "xls" yang sebenarnya HTML
+      else p=parsePromo(csvToAoa(txt))}}
   catch(err){bad('File tidak bisa dibaca: '+esc(String(err&&err.message||err)));return}
   if(!p.keys.length){bad('Tidak ada baris promo di file ini.');return}
   if(!p.date)p.date=S.today||new Date().toISOString().slice(0,10); // baris "Promosi Date" tidak ada: pakai tanggal hari ini
