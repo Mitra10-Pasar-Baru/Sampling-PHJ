@@ -93,7 +93,7 @@ function doGet() {
 // Tidak bergantung pada akun Google yang login di browser, jadi bebas masalah login ganda.
 const API = { boot: boot, login: login, getDay: getDay, uploadTarikan: uploadTarikan, readTag: readTag,
   discardPhoto: discardPhoto, getPhoto: getPhoto, saveCheck: saveCheck, makeSample: makeSample,
-  saveSettings: saveSettings, getReport: getReport, archiveNow: archiveNow, init: init, sync: sync, uploadPromo: uploadPromo };
+  saveSettings: saveSettings, getReport: getReport, archiveNow: archiveNow, init: init, sync: sync, uploadPromo: uploadPromo, uploadStok: uploadStok };
 function doPost(e) {
   let out;
   try {
@@ -227,6 +227,7 @@ function boot(kind) {
     dates: dates,
     kind: kind,
     kinds: kinds, // tanda server sudah mendukung laporan POP
+    stok: stokInfo_(), // tanda server sudah mendukung tanda stok 0 otomatis
     today: today_()
   };
 }
@@ -318,7 +319,7 @@ function uploadTarikan(auth, data) {
   // nihil = "Tidak ada PHJ hari ini": tarikan tetap dicatat dengan 0 item supaya tercatat di rekap/laporan.
   if (!data || !/^\d{4}-\d{2}-\d{2}$/.test(data.period) || !data.rows || (!data.rows.length && !data.nihil)) throw new Error('Data tarikan tidak valid.');
   const rows_n = data.rows.length;
-  return withLock_(function () {
+  const out = withLock_(function () {
     const date = data.period;
     // hapus item lama tanggal ini
     const sh = sheet_('Items');
@@ -345,6 +346,72 @@ function uploadTarikan(auth, data) {
     else put_(tar.getRange(tar.getLastRow() + 1, 1, 1, rec.length), [rec]);
     bumpVer_();
     return { ok: true, date: date, count: rows.length };
+  });
+  // Laporan stok hari ini sudah diupload lebih dulu: langsung dipakai untuk tarikan ini. Gagal di sini tidak membatalkan tarikan.
+  if (rows_n) { try { const m = stokInfo_(); if (m && m.date === today_()) out.stok = terapkanStok_(m, readSnap_(m.id)); } catch (e) {} }
+  return out;
+}
+
+// ====== STOK 0 OTOMATIS (laporan "Stock Qty and Value") ======
+const STOK_BY = 'Otomatis (stok sistem)';
+const STOK_MIN = 3000;    // laporan lengkap berisi +-11.000 item; kurang dari ini dianggap laporan sebagian
+const STOK_MIN_KAT = 50;  // kategori (2 digit pertama item code) dengan item berstok kurang dari ini tidak ditandai otomatis
+/** { date, t, n, id } laporan stok terakhir, atau null. */
+function stokInfo_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('STOK') || 'null'); } catch (e) { return null; }
+}
+/**
+ * data = { date:'yyyy-mm-dd', t:'yyyy-mm-dd HH:mm', ada:[item code dengan stok > 0], minus:[item code dengan stok < 0] }
+ * Item PHJ yang stoknya 0 atau tidak tercantum di laporan ditandai "Tidak ada stok" atas nama STOK_BY.
+ * Stok minus tidak ditandai: barangnya bisa saja masih ada, jadi tetap dicek TL.
+ */
+function uploadStok(auth, data) {
+  checkAuth_(auth, ['TL', 'MOD', 'SM']);
+  if (!data || !/^\d{4}-\d{2}-\d{2}$/.test(data.date) || !Array.isArray(data.ada) || !Array.isArray(data.minus)) throw new Error('Data stok tidak valid.');
+  if (data.date !== today_()) throw new Error('Laporan stok bertanggal ' + data.date + '. Pakai laporan stok hari ini (' + today_() + ').');
+  if (data.ada.length < STOK_MIN) throw new Error('Laporan stok hanya berisi ' + data.ada.length + ' item berstok. Tarik ulang untuk semua kategori.');
+  const snap = { ada: data.ada.map(String), minus: data.minus.map(String) };
+  const old = stokInfo_();
+  const id = snapFolder_().createFile(Utilities.gzip(Utilities.newBlob(JSON.stringify(snap), 'application/json'), 'stok_' + data.date + '.json.gz')).getId();
+  const meta = { date: data.date, t: String(data.t || data.date).slice(0, 16), n: snap.ada.length, id: id };
+  PropertiesService.getScriptProperties().setProperty('STOK', JSON.stringify(meta));
+  if (old && old.id) { try { DriveApp.getFileById(old.id).setTrashed(true); } catch (e) {} }
+  const res = terapkanStok_(meta, snap);
+  res.ok = true; res.date = meta.date; res.t = meta.t;
+  return res;
+}
+/** Terapkan stok ke tarikan PHJ minggu ini. Item yang sudah pernah dicek atau dibatalkan petugas tidak disentuh. */
+function terapkanStok_(meta, snap) {
+  const ada = {}, minus = {}, kat = {};
+  snap.ada.forEach(function (c) { ada[c] = 1; const k = c.slice(0, 2); kat[k] = (kat[k] || 0) + 1; });
+  snap.minus.forEach(function (c) { minus[c] = 1; });
+  const w = weekStart_(meta.date);
+  return withLock_(function () {
+    const items = weekItems_(w, 'phj').items.filter(function (r) { return r[0] <= meta.date; });
+    const manual = {}, auto = {};
+    rows_('Checks').forEach(function (r) {
+      if (r.week !== w) return;
+      const k = r.date + '|' + r.code;
+      if (r.by === STOK_BY) auto[k] = r; else manual[k] = 1;
+    });
+    const sh = sheet_('Checks'), t = nowIso_(), baru = [];
+    const p = meta.t.split(/[-T ]/), note = 'Stok 0 di sistem per ' + p[2] + '/' + p[1] + (p[3] ? ' ' + p[3] : '');
+    const out = { ditandai: 0, dibuka: 0, minus: 0, dilewati: 0, sisa: 0 };
+    items.forEach(function (it) {
+      const code = String(it[1]), k = it[0] + '|' + code, a = auto[k];
+      if (manual[k]) return;
+      const rec = function (r) { return [it[0] + '|TL|' + code, it[0], w, 'TL', code, r, '', '', STOK_BY, t, r === 'N' ? note : '', '']; };
+      const tulis = function (r) { put_(sh.getRange(a._row, 1, 1, HEAD.Checks.length), [rec(r)]); };
+      if (!ada[code] && !minus[code] && (kat[code.slice(0, 2)] || 0) >= STOK_MIN_KAT) {
+        if (!a) baru.push(rec('N')); else if (a.r !== 'N') tulis('N'); else return;
+        out.ditandai++; return;
+      }
+      if (minus[code]) out.minus++; else if (!ada[code]) out.dilewati++;
+      if (a && a.r === 'N') { tulis('X'); out.dibuka++; } // stok sudah masuk: kembali jadi tugas TL
+      out.sisa++;
+    });
+    if (baru.length) put_(sh.getRange(sh.getLastRow() + 1, 1, baru.length, HEAD.Checks.length), baru);
+    return out;
   });
 }
 
