@@ -196,7 +196,14 @@ body.narrow .wrap{max-width:480px}
     <div class="row"><label class="btn pri">Pilih file CSV<input id="csvIn" type="file" accept=".csv,.CSV,text/csv,text/plain" hidden></label><button class="btn" id="nihilBtn">Tidak ada PHJ hari ini</button></div>
     <div id="csvPrev"></div>
   </div>
-  <h3>2. Upload Report Promosi Discount (POP)</h3>
+  <h3 class="hide" id="stokH">2. Upload stok hari ini</h3>
+  <div class="panel hide" id="stokPanel">
+    <p class="note" style="margin-top:0">Pilih file "Stock Qty and Value" (semua kategori) yang ditarik hari ini. Item PHJ minggu ini yang stoknya 0 otomatis ditandai <b>Tidak ada stok</b>, jadi TL hanya mengerjakan item yang ada barangnya. Item yang sudah dicek petugas tidak berubah.</p>
+    <label class="btn pri">Pilih file stok (Excel)<input id="stokIn" type="file" hidden></label>
+    <div id="stokPrev"></div>
+    <p class="note" id="stokInfo" style="margin-bottom:0"></p>
+  </div>
+  <h3 id="promoH">2. Upload Report Promosi Discount (POP)</h3>
   <div class="panel" id="promoPanel">
     <p class="note" style="margin-top:0">Pilih file "Report Promosi Discount" hasil tarikan pagi, boleh Excel (.xlsx/.xls) atau CSV, nama file bebas. Aplikasi membandingkannya dengan tarikan promosi sebelumnya: item dengan promo baru atau harga promo berubah <b>dan stoknya ada</b> masuk daftar pasang POP, item yang promonya sudah tidak ada masuk daftar copot POP. File langsung tersimpan setelah dipilih.</p>
     <label class="btn pri">Pilih file promosi (Excel / CSV)<input id="xlsIn" type="file" hidden></label>
@@ -256,7 +263,7 @@ function rememberAuth(a,keep){
 function forgetAuth(role){const m=savedAuths();if(role)delete m[role];else for(const k in m)delete m[k];ls.set('phj-auths',JSON.stringify(m));if(!role||auth?.role===role){auth=null;ls.del('phj-auth');ssn.del('phj-auth')}}
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist().catch(()=>{})}catch{}
 const KL={phj:'PHJ',pop:'POP'};
-const S={kind:ls.get('phj-kind')==='pop'?'pop':'phj',hasPop:false,kinds:{},role:auth?.role||'TL',date:null,dates:[],items:{},checks:{TL:{},MOD:{},SM:{}},samples:{},set:{jam:'08:00',mod:10,sm:50},
+const S={kind:ls.get('phj-kind')==='pop'?'pop':'phj',hasPop:false,hasStok:false,stok:null,kinds:{},role:auth?.role||'TL',date:null,dates:[],items:{},checks:{TL:{},MOD:{},SM:{}},samples:{},set:{jam:'08:00',mod:10,sm:50},
   view:'foto',shown:60,jobs:[],running:0,week:null,loading:false};
 
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),2800)}
@@ -323,6 +330,7 @@ function verdict(it,o){
 function applyBoot(b){
   S.dates=b.dates;S.set=b.set;S.store=b.store;$('store').textContent=b.store;S.today=b.today;
   if(b.kinds){S.hasPop=true;S.kinds=b.kinds}else if(b.v===undefined){S.hasPop=false;S.kinds={}} // b.v ada = dari cache HP
+  if('stok' in b){S.hasStok=true;S.stok=b.stok}else if(b.v===undefined){S.hasStok=false;S.stok=null} // server lama: panel stok disembunyikan
   if(!S.hasPop&&S.kind==='pop'){S.kind='phj';ls.set('phj-kind','phj')} // server lama: hanya PHJ
   const want=ls.get(dkey());
   if(!S.date||!dmeta(S.date))S.date=(want&&dmeta(want))?want:(S.dates[0]?.date||null);
@@ -384,11 +392,11 @@ setInterval(refresh,60000);document.addEventListener('visibilitychange',()=>{if(
 /* ---------- data terakhir disimpan di HP: aplikasi langsung tampil saat dibuka, lalu diperbarui ---------- */
 function saveCache(){clearTimeout(saveCache._t);saveCache._t=setTimeout(()=>{
   if(!S.date||!S.dates.length)return;
-  ls.set(ckey(),JSON.stringify({v:1,kind:S.kind,kinds:S.hasPop?S.kinds:undefined,at:Date.now(),store:S.store,set:S.set,dates:S.dates,today:S.today,date:S.date,week:S.week,items:S.items,checks:S.checks,samples:S.samples,ver:S.ver,since:S.since}))},800)}
+  ls.set(ckey(),JSON.stringify({v:1,kind:S.kind,kinds:S.hasPop?S.kinds:undefined,stok:S.hasStok?S.stok:undefined,at:Date.now(),store:S.store,set:S.set,dates:S.dates,today:S.today,date:S.date,week:S.week,items:S.items,checks:S.checks,samples:S.samples,ver:S.ver,since:S.since}))},800)}
 function restoreCache(){
   try{const c=JSON.parse(ls.get(ckey())||'null');if(!c||c.v!==1||Date.now()-c.at>3*86400000)return false;
     if((c.kind||'phj')!==S.kind)return false;
-    S.date=c.date;applyBoot({v:1,store:c.store,set:c.set,dates:c.dates,today:c.today,kinds:c.kinds});
+    S.date=c.date;applyBoot({v:1,store:c.store,set:c.set,dates:c.dates,today:c.today,kinds:c.kinds,...('stok' in c?{stok:c.stok}:{})});
     if(S.date!==c.date)return false;
     Object.assign(S,{week:c.week,items:c.items,checks:c.checks,samples:c.samples,ver:c.ver,since:c.since});
     fillCats();render();return true}catch{return false}
@@ -629,7 +637,7 @@ function openItem(it){
   box.innerHTML=`<p style="margin:0"><b>${esc(it.desc)}</b><br><span class="note">${esc(it.code)} · ${esc(it.cat)} · ${esc(it.uom)} · tarikan ${esc(fmtD(it.date))}</span></p>
    <div class="cmp"><div><span>${it.jenis?'Harga promo':'Harga baru'}</span><b>${esc(rp(it.nw))}</b></div><div><span>${it.jenis?'Harga normal'+(it.disc!==''?' · diskon '+esc(fmtDisc(it.disc))+'%':''):'Harga lama'}</span><b>${esc(rp(it.old))}</b></div></div>
    ${it.jenis?`<p class="note" style="margin:0">${esc(it.uom)} · ${esc(fmtD(it.start))} – ${esc(fmtD(it.end))} · stok ${esc(it.stok)}${it.jenis==='copot'?'<br><span class="chip c">Promo sudah tidak ada di tarikan hari ini: copot POP-nya</span>':''}</p>`:''}
-   ${nsBy&&(!r||r.r==='N')?`<p><span class="chip w">Tidak ada stok</span> <span class="note">ditandai ${esc(ROLES[nsBy])} · ${esc(S.checks[nsBy][it.key].by)} · ${esc(fmtT(S.checks[nsBy][it.key].t))} · tidak perlu difoto</span></p>`:''}
+   ${nsBy&&(!r||r.r==='N')?`<p><span class="chip w">Tidak ada stok</span> <span class="note">${/^Otomatis/.test(S.checks[nsBy][it.key].by)?'ditandai otomatis · '+esc(S.checks[nsBy][it.key].n):`ditandai ${esc(ROLES[nsBy])} · ${esc(S.checks[nsBy][it.key].by)} · ${esc(fmtT(S.checks[nsBy][it.key].t))}`} · tidak perlu difoto</span></p>`:''}
    ${r&&r.r!=='N'?`<p>${r.r==='S'?'<span class="chip s">Sesuai</span>':'<span class="chip t">Tidak sesuai</span>'} <span class="note">${esc(fmtT(r.t))} · ${esc(r.by)}${r.n?' · '+esc(r.n):''}</span></p>${r.ph?'<div id="phBox"><button class="btn" id="phLoad">Lihat foto</button></div>':''}`:''}
    ${it.jenis==='copot'?`<div class="row" style="margin-top:12px"><button class="btn okb" id="itS" style="flex:1">POP sudah dicopot</button><button class="btn badb" id="itT">Belum dicopot</button><button class="btn" id="itC">Tutup</button></div>`
    :`<div class="row" style="margin-top:12px"><label class="btn cam" style="flex:1">${r&&r.r!=='N'?'Foto ulang':isPop()?'Foto POP item ini':'Foto price tag item ini'}<input id="itCam" type="file" accept="image/*" capture="environment" hidden></label><button class="btn" id="itC">Tutup</button></div>
@@ -694,6 +702,8 @@ $('pdfBtn').onclick=async()=>{
 
 /* ---------- data tab ---------- */
 function renderData(){
+  $('stokH').classList.toggle('hide',!S.hasStok);$('stokPanel').classList.toggle('hide',!S.hasStok);$('promoH').textContent=(S.hasStok?3:2)+'. Upload Report Promosi Discount (POP)';
+  $('stokInfo').textContent=S.stok?'Stok terakhir: '+fmtT(S.stok.t)+(S.stok.date===S.today?'':' (belum ada stok hari ini)'):'Belum ada stok yang diupload.';
   $('dateTblT').textContent='Tarikan '+KL[S.kind]+' tersimpan & arsip';
   $('promoPanel').classList.toggle('hide',!S.hasPop);$('promoPanel').previousElementSibling.classList.toggle('hide',!S.hasPop);
   if(isPop()){$('dateTbl').innerHTML='<thead><tr><th>Promosi</th><th>Pasang POP</th><th>Copot POP</th><th>Promo aktif</th><th>Diupload</th><th>Arsip Drive</th></tr></thead><tbody>'+(S.dates.length?S.dates.map(d=>`<tr><td>${esc(fmtD(d.date))}</td><td>${d.pasang??d.count}</td><td>${d.copot??0}</td><td>${(d.total||0).toLocaleString('id-ID')}</td><td>${esc(fmtT(d.at))} ${esc(d.by||'')}</td><td>${d.archived?'Diarsip '+esc(fmtT(d.archived)):d.date<S.today?'<span class="chip w">Menunggu arsip</span>':'H+1'}</td></tr>`).join(''):'<tr><td colspan="6">Belum ada.</td></tr>')+'</tbody>'}
@@ -728,7 +738,7 @@ $('csvIn').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.va
     if(!(auth&&['TL','MOD','SM'].includes(auth.role))&&!await need('TL'))return;
     const btn=$('saveCsv');btn.disabled=true;btn.textContent='Menyimpan…';$('cancelCsv').disabled=true;$('csvMsg').textContent='Menyimpan tarikan, tunggu sebentar…';
     try{const r=await api('uploadTarikan',auth,parsed);parsed=null;
-      $('csvPrev').innerHTML=`<p class="note" style="color:var(--ok,#2e7d32);font-weight:bold">Tarikan ${esc(fmtD(r.date))} tersimpan (${r.count} item).</p>`;
+      $('csvPrev').innerHTML=`<p class="note" style="color:var(--ok,#2e7d32);font-weight:bold">Tarikan ${esc(fmtD(r.date))} tersimpan (${r.count} item).</p>`+stokHasil(r.stok);
       toast('Tarikan '+fmtD(r.date)+' tersimpan ('+r.count+' item)');
       ls.set('phj-date',r.date);if(isPop())await switchKind('phj',r.date);else{S.date=r.date;await loadAll()}}
     catch(e){btn.disabled=false;btn.textContent='Coba simpan lagi';$('cancelCsv').disabled=false;$('csvMsg').innerHTML='<span style="color:var(--bad)">Gagal menyimpan: '+esc(String(e&&e.message||e))+'</span>';toast(e)}};
@@ -814,18 +824,63 @@ function parsePromo(aoa){
   }
   return{date,keys,rows};
 }
+/** Isi sheet pertama (Excel, CSV, atau "xls" yang sebenarnya HTML) sebagai array baris. */
+async function readAoa(f){
+  const buf=new Uint8Array(await f.arrayBuffer());
+  const aoa=(X,wb)=>X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:''});
+  if((buf[0]===0x50&&buf[1]===0x4B)||(buf[0]===0xD0&&buf[1]===0xCF)){const X=await loadXLSX();return aoa(X,X.read(buf,{type:'array'}))} // .xlsx (zip) / .xls lama
+  const txt=(buf[0]===0xFF&&buf[1]===0xFE)?new TextDecoder('utf-16le').decode(buf):(buf[0]===0xFE&&buf[1]===0xFF)?new TextDecoder('utf-16be').decode(buf):new TextDecoder('utf-8').decode(buf);
+  if(/<html|<table/i.test(txt.slice(0,2000))){const X=await loadXLSX();return aoa(X,X.read(txt,{type:'string'}))}
+  return csvToAoa(txt);
+}
+
+/* ---------- stok hari ini (Stock Qty and Value): item stok 0 ditandai otomatis ---------- */
+const nrm=c=>String(c??'').trim().toLowerCase().replace(/[_\s]+/g,' ');
+const stokHead=aoa=>aoa.findIndex((r,i)=>i<30&&Array.isArray(r)&&['item no','quantity','blocked'].every(n=>r.some(c=>nrm(c)===n)));
+const isStok=aoa=>stokHead(aoa)>=0;
+function parseStok(aoa){
+  const hi=stokHead(aoa);if(hi<0)throw'File ini bukan laporan "Stock Qty and Value" (kolom Item No, Quantity, Blocked tidak ditemukan).';
+  const H=aoa[hi].map(nrm),cn=H.indexOf('item no'),cq=H.indexOf('quantity'),cs=H.indexOf('store code');
+  const top=aoa.slice(0,hi).flat().map(c=>String(c??'')).join(' ').replace(/\s+/g,' ');
+  const MON={jan:1,feb:2,mar:3,apr:4,may:5,mei:5,jun:6,jul:7,aug:8,agu:8,sep:9,oct:10,okt:10,nov:11,dec:12,des:12},p2=n=>String(n).padStart(2,'0');
+  const tgl=(d,m,y)=>MON[m.toLowerCase()]?y+'-'+p2(MON[m.toLowerCase()])+'-'+p2(d):'';
+  const m=top.match(/(\d{1,2})[- ]([A-Za-z]{3})[a-z]*[- ](\d{4}) (\d{1,2}):(\d{2})(?::\d{2})?(?: ?(AM|PM))?/i);
+  let jam='';if(m){let j=+m[4];if(/pm/i.test(m[6]||'')&&j<12)j+=12;if(/am/i.test(m[6]||'')&&j===12)j=0;jam=' '+p2(j)+':'+m[5]}
+  const sd=top.match(/Stock Date\s*:\s*(\d{1,2})[- ]([A-Za-z]{3})[a-z]*[- ](\d{4})/i),cetak=m?tgl(m[1],m[2],m[3]):'';
+  const date=sd?tgl(sd[1],sd[2],sd[3]):cetak;
+  if(!date)throw'Tanggal stok (Stock Date) tidak ditemukan di judul laporan.';
+  const q=new Map();
+  for(const r of aoa.slice(hi+1)){let c=String(r&&r[cn]||'').trim();if(!/^\d{7,10}$/.test(c))continue;
+    if(cs>=0&&String(r[cs]).trim()&&String(r[cs]).trim()!=='10006')throw'Laporan ini untuk site '+String(r[cs]).trim()+', bukan 10006 Mitra10 Pasar Baru.';
+    c=c.padStart(10,'0');q.set(c,(q.get(c)||0)+sNum(r[cq]))}
+  const ada=[],minus=[];for(const [c,n] of q)if(n>0)ada.push(c);else if(n<0)minus.push(c);
+  return{date,t:date+(cetak===date?jam:''),ada,minus};
+}
+const stokHasil=r=>r?`<p class="note" style="color:var(--ok);font-weight:bold">${r.ditandai} item stok 0 ditandai otomatis. Sisa tugas TL minggu ini: ${r.sisa} item.</p>`
+  +(r.dibuka?`<p class="note">${r.dibuka} item yang sebelumnya stok 0 sekarang ada barangnya, jadi masuk lagi ke daftar tugas.</p>`:'')
+  +(r.minus?`<p class="note" style="color:var(--warn)">${r.minus} item stoknya minus di sistem. Tidak ditandai otomatis, mohon dicek TL.</p>`:'')
+  +(r.dilewati?`<p class="note" style="color:var(--warn)">${r.dilewati} item dilewati karena data stok kategorinya terlalu sedikit di file ini.</p>`:''):'';
+async function handleStok(f,aoa){
+  const box=$('stokPrev');const bad=m=>{box.innerHTML='<p class="note" style="color:var(--bad)">'+esc(m)+'</p>'};
+  box.innerHTML='<p class="note">Membaca file '+esc(f.name)+'…</p>';
+  let p;try{p=parseStok(aoa||await readAoa(f))}catch(e){bad(String(e&&e.message||e));return}
+  if(S.today&&p.date!==S.today){bad('Laporan stok ini bertanggal '+fmtD(p.date)+'. Pakai laporan stok hari ini ('+fmtD(S.today)+').');return}
+  if(!(auth&&['TL','MOD','SM'].includes(auth.role))&&!await need('TL')){box.innerHTML='';return}
+  box.innerHTML='<p class="note">Mencocokkan stok dengan item PHJ, tunggu sebentar…</p>';
+  try{const r=await api('uploadStok',auth,p);box.innerHTML=stokHasil(r);S.stok={date:r.date,t:r.t};toast(r.ditandai+' item stok 0 ditandai otomatis');
+    if(isPop())renderData();else await loadAll()}
+  catch(e){bad('Gagal menyimpan: '+String(e&&e.message||e))}
+}
+$('stokIn').onchange=e=>{const f=e.target.files[0];if(!f)return;e.target.value='';handleStok(f)};
+
 let parsedPromo=null;
 $('xlsIn').onchange=e=>{const f=e.target.files[0];if(!f)return;e.target.value='';handlePromoFile(f)};
 async function handlePromoFile(f){
   const box=$('xlsPrev');const bad=m=>{box.innerHTML='<p class="note" style="color:var(--bad)">'+m+'</p>';parsedPromo=null};
   box.innerHTML='<p class="note">Membaca file '+esc(f.name)+'…</p>';
   let p;
-  try{const buf=new Uint8Array(await f.arrayBuffer());
-    const excel=(buf[0]===0x50&&buf[1]===0x4B)||(buf[0]===0xD0&&buf[1]===0xCF); // .xlsx (zip) / .xls lama
-    if(excel){const X=await loadXLSX();const wb=X.read(buf,{type:'array'});const ws=wb.Sheets[wb.SheetNames[0]];p=parsePromo(X.utils.sheet_to_json(ws,{header:1,raw:true,defval:''}))}
-    else{const txt=(buf[0]===0xFF&&buf[1]===0xFE)?new TextDecoder('utf-16le').decode(buf):(buf[0]===0xFE&&buf[1]===0xFF)?new TextDecoder('utf-16be').decode(buf):new TextDecoder('utf-8').decode(buf);
-      if(/<html|<table/i.test(txt.slice(0,2000))){const X=await loadXLSX();const wb=X.read(txt,{type:'string'});p=parsePromo(X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:''}))} // "xls" yang sebenarnya HTML
-      else p=parsePromo(csvToAoa(txt))}}
+  try{const aoa=await readAoa(f);if(S.hasStok&&isStok(aoa)){box.innerHTML='';$('stokPanel').scrollIntoView({behavior:'smooth',block:'start'});handleStok(f,aoa);return}
+    p=parsePromo(aoa)}
   catch(err){bad('File tidak bisa dibaca: '+esc(String(err&&err.message||err)));return}
   if(!p.keys.length){bad('Tidak ada baris promo di file ini.');return}
   if(!p.date)p.date=S.today||new Date().toISOString().slice(0,10); // baris "Promosi Date" tidak ada: pakai tanggal hari ini
